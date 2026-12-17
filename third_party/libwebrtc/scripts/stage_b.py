@@ -50,11 +50,13 @@ def sha256(path: Path) -> str:
 
 
 def clone_at(url: str, commit: str, dest: Path):
-    if (dest / ".git").is_dir():
-        run(["git", "fetch", "--quiet", "origin", commit], cwd=dest)
-    else:
+    if not (dest / ".git").is_dir():
         dest.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "--quiet", url, str(dest)])
+    # Pinned commits are not always reachable from the default branch (for
+    # example a merge commit from a release PR), so fetch the SHA explicitly
+    # instead of relying on the clone's branch history.
+    run(["git", "fetch", "--quiet", "origin", commit], cwd=dest)
     run(["git", "checkout", "--quiet", "--force", commit], cwd=dest)
     run(["git", "clean", "-qdf"], cwd=dest)
 
