@@ -50,23 +50,47 @@ jobs:
         id: paths
         run: |
           set -euo pipefail
+          tag=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['release_tag'])")
           asset=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['bundle']['asset'])")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
           echo "cache=$HOME/.cache/sardry-webrtc/$asset" >> "$GITHUB_OUTPUT"
           echo "stage_a=/mnt/libwebrtc-stage-a/_package/$asset" >> "$GITHUB_OUTPUT"
 
-      - name: Ensure bundle
+      - name: Restore or build bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
+          tag="${{ steps.paths.outputs.tag }}"
+          asset="${{ steps.paths.outputs.asset }}"
           cache="${{ steps.paths.outputs.cache }}"
-          if [ -f "$cache" ]; then
-            echo "stage A bundle cache hit: $cache"
-            exit 0
-          fi
-          python3 third_party/libwebrtc/scripts/stage_a.py \
-            --work-dir /mnt/libwebrtc-stage-a
+
           mkdir -p "$(dirname "$cache")"
-          cp "${{ steps.paths.outputs.stage_a }}" "$cache"
+          restored_from_release=false
+          # The Release is authoritative; the actions cache is only a fallback
+          # for a missing release asset.
+          if gh release download "$tag" --pattern "$asset" \
+              --dir "$(dirname "$cache")" --clobber; then
+            echo "restored bundle from release $tag"
+            restored_from_release=true
+          elif [ -f "$cache" ]; then
+            echo "actions cache hit: $cache"
+          else
+            python3 third_party/libwebrtc/scripts/stage_a.py \
+              --work-dir /mnt/libwebrtc-stage-a
+            cp "${{ steps.paths.outputs.stage_a }}" "$cache"
+          fi
+
+          # Upload only when the asset was not restored from the Release.
+          # Pull requests cannot write to it.
+          if [ "${{ github.event_name }}" != "pull_request" ] && \
+              [ "$restored_from_release" != "true" ]; then
+            gh release view "$tag" >/dev/null 2>&1 || \
+              gh release create "$tag" --title "$tag" \
+                --notes "libwebrtc artifacts for $tag"
+            gh release upload "$tag" "$cache" --clobber
+          fi
 
       - name: Upload bundle
         uses: actions/upload-artifact@v4
@@ -93,7 +117,9 @@ jobs:
         id: paths
         run: |
           set -euo pipefail
+          tag=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['release_tag'])")
           asset=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['bundle']['asset'])")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
       - name: Download bundle
@@ -115,14 +141,15 @@ jobs:
           name: libwebrtc-linux-x64-release
           path: ${{ runner.temp }}/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip
 
-      - name: Publish on tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish libwebrtc to release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euxo pipefail
+          tag="${{ steps.paths.outputs.tag }}"
           asset="$RUNNER_TEMP/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip"
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --notes "libwebrtc $TAG"
-          gh release upload "$TAG" "$asset" --clobber
+          gh release view "$tag" >/dev/null 2>&1 || \
+            gh release create "$tag" --title "$tag" \
+              --notes "libwebrtc artifacts for $tag"
+          gh release upload "$tag" "$asset" --clobber
