@@ -1,0 +1,23 @@
+# Patched libwebrtc for the encoded relay PoC
+
+This directory holds the build recipe for the Linux libwebrtc used by the
+encoded relay, as described in `docs/design/obs_whip/libwebrtc_patch_plan.md`.
+It does not vendor libwebrtc: `VERSIONS` pins the upstream repositories, and
+the two workflows apply the patches at build time.
+
+- `VERSIONS`: pinned commits, GN arguments, and patch hashes.
+- `patches/01-receiver-encoded-frames.patch`: exposes encoded video frames
+  from an `RTCRtpReceiver` without decoding them.
+- `patches/02-encoded-video-frame.patch`: adds `RTCVideoFrame::CreateEncoded`
+  and keeps encoded frames out of the video adapter.
+- `patches/03-passthrough-video-encoder.patch`: adds the switching H.264
+  passthrough encoder and factory wrapper.
+- `patches/core/add-webrtc-bundle-target.patch`: adds the `webrtc_bundle`
+  complete static library used by stage A.
+- `scripts/stage_a.py`: builds the bundle (slow, run manually).
+- `scripts/stage_b.py`: builds and packages `libwebrtc.so` from a bundle.
+- `scripts/verify.py`: compares exported symbols with the reference build.
+
+The Linux release tag in `third_party/libwebrtc_version.ini` must match
+`release_tag` in `VERSIONS` and the bundle uploaded by
+`.github/workflows/libwebrtc-bundle.yml`.

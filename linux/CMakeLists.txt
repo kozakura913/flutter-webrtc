@@ -15,9 +15,17 @@ set(CMAKE_CXX_STANDARD 17)
 
 add_definitions(-DRTC_DESKTOP_DEVICE)
 
+# The encoded relay needs the patched libwebrtc API (receiver encoded-frame
+# observer, encoded video frame, passthrough encoder). The PoC enables it for
+# the Linux x64 target only; other platform builds keep using the upstream
+# libwebrtc API and compile the relay as a stub.
+option(FLUTTER_WEBRTC_ENCODED_RELAY
+  "Enable the H.264 encoded relay (requires the patched libwebrtc)" ON)
+
 add_library(${PLUGIN_NAME} SHARED
   "../common/cpp/src/flutter_data_channel.cc"
   "../common/cpp/src/flutter_data_packet_cryptor.cc"
+  "../common/cpp/src/flutter_encoded_relay.cc"
   "../common/cpp/src/flutter_frame_cryptor.cc"
   "../common/cpp/src/flutter_media_stream.cc"
   "../common/cpp/src/flutter_utf8_sanitize.cc"
@@ -43,7 +51,7 @@ include_directories(
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/flutter/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../common/cpp/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libwebrtc/include"
+  "${LIBWEBRTC_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/svpng"
 )
 
@@ -51,10 +59,13 @@ apply_standard_settings(${PLUGIN_NAME})
 set_target_properties(${PLUGIN_NAME} PROPERTIES
   CXX_VISIBILITY_PRESET hidden)
 target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
+if(FLUTTER_WEBRTC_ENCODED_RELAY)
+  target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_WEBRTC_ENCODED_RELAY)
+endif()
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/../common/cpp/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libwebrtc/include"
+  "${LIBWEBRTC_DIR}/include"
 )
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
@@ -150,13 +161,13 @@ if(EXISTS "${MV_RNNOISE_ROOT}/Cargo.toml")
 endif()
 
 
-target_link_libraries(${PLUGIN_NAME} PRIVATE 
-  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libwebrtc/lib/libwebrtc.so"
+target_link_libraries(${PLUGIN_NAME} PRIVATE
+  "${LIBWEBRTC_DIR}/lib/libwebrtc.so"
 )
 
 # List of absolute paths to libraries that should be bundled with the plugin
 set(flutter_webrtc_bundled_libraries
-  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libwebrtc/lib/libwebrtc.so"
+  "${LIBWEBRTC_DIR}/lib/libwebrtc.so"
   PARENT_SCOPE
 )
 

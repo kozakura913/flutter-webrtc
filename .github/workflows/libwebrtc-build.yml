@@ -1,0 +1,58 @@
+name: libwebrtc build (stage B)
+
+on:
+  push:
+    paths:
+      - 'third_party/libwebrtc/**'
+      - '.github/workflows/libwebrtc-build.yml'
+  pull_request:
+    paths:
+      - 'third_party/libwebrtc/**'
+      - '.github/workflows/libwebrtc-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils clang git ninja-build python3 unzip zstd
+
+      - name: Cache stage A bundle
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sardry-webrtc
+          key: libwebrtc-bundle-${{ hashFiles('third_party/libwebrtc/VERSIONS') }}
+
+      - name: Build patched libwebrtc
+        run: |
+          set -euxo pipefail
+          python3 third_party/libwebrtc/scripts/stage_b.py \
+            --work-dir /mnt/libwebrtc-stage-b
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libwebrtc-linux-x64-release
+          path: /mnt/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip
+
+      - name: Publish on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euxo pipefail
+          asset=/mnt/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG" --notes "libwebrtc $TAG"
+          gh release upload "$TAG" "$asset" --clobber

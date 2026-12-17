@@ -1,0 +1,69 @@
+name: libwebrtc bundle (stage A)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to publish the bundle under
+        required: true
+        default: m150.7871.09-p1
+      upload_release:
+        description: Upload the bundle to the GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk
+          docker image prune -af || true
+          df -h
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils git ninja-build python3 rsync unzip xz-utils zstd
+
+      - name: Build bundle
+        run: |
+          set -euxo pipefail
+          df -h > /tmp/df-before.txt
+          python3 third_party/libwebrtc/scripts/stage_a.py \
+            --work-dir /mnt/libwebrtc-stage-a
+          df -h > /tmp/df-after.txt
+          cat /tmp/df-before.txt /tmp/df-after.txt
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: libwebrtc-bundle-logs
+          path: |
+            /tmp/df-before.txt
+            /tmp/df-after.txt
+            /mnt/libwebrtc-stage-a/_source/webrtc/src/out/bundle-release/.ninja_log
+          if-no-files-found: ignore
+
+      - name: Publish bundle
+        if: inputs.upload_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euxo pipefail
+          asset=/mnt/libwebrtc-stage-a/_package/webrtc-bundle-linux-x64.tar.zst
+          test -f "$asset"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG" --notes "libwebrtc bundle for $TAG"
+          gh release upload "$TAG" "$asset" --clobber

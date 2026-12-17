@@ -2,6 +2,7 @@
 *.class
 *.log
 *.pyc
+__pycache__/
 *.swp
 .DS_Store
 .atom/
@@ -30,10 +31,11 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 build/
 # Prebuilt libwebrtc artifacts fetched at configure time (see
-# third_party/CMakeLists.txt). The checked-in source under third_party/
-# (CMakeLists.txt, libwebrtc_version.ini, svpng/) is published with the package.
+# third_party/CMakeLists.txt). The versioned extraction directory is ignored;
+# the checked-in source under third_party/ (CMakeLists.txt, libwebrtc_version.ini,
+# libwebrtc_version.cmake, libwebrtc/, svpng/) is published with the package.
 third_party/downloads/
-third_party/libwebrtc/
+third_party/libwebrtc-*/
 
 android/.gradle
 

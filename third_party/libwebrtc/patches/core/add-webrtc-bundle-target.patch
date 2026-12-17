@@ -1,0 +1,41 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -520,12 +520,13 @@
+ if (!build_with_chromium) {
+   # Target to build all the WebRTC production code.
+   rtc_static_library("webrtc") {
+     # Only the root target and the test should depend on this.
+     visibility = [
+       "//:default",
++      "//:webrtc_bundle",
+       "//:webrtc_lib_link_test",
+     ]
+ 
+     sources = []
+ 
+     complete_static_lib = true
+@@ -592,12 +593,23 @@
+         deps += [ "sdk/android" ]
+       }
+       if (is_ios) {
+         deps += [ "sdk:framework_objc" ]
+       }
+     }
++  }
++
++  # Re-archives the complete webrtc static library so the libwebrtc wrapper can
++  # be compiled and linked separately in stage B.
++  rtc_static_library("webrtc_bundle") {
++    visibility = [ "//:default" ]
++    sources = []
++    complete_static_lib = true
++    suppressed_configs += [ "//build/config/compiler:thin_archive" ]
++    defines = []
++    deps = [ ":webrtc" ]
+   }
+ 
+   # TODO(bugs.webrtc.org/430260876): Compile webrtc lib with rust once toolchain
+   # is working.
+   if (rtc_include_tests && !is_asan) {
+     rtc_executable("webrtc_lib_link_test") {

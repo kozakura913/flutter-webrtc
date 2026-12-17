@@ -45,8 +45,12 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/../cpp")
 target_compile_definitions(${BINARY_NAME} PRIVATE
   LIB_WEBRTC_API_DLL RTC_DESKTOP_DEVICE)
+set(FLUTTER_WEBRTC_DIR
+  "${CMAKE_SOURCE_DIR}/flutter/ephemeral/.plugin_symlinks/flutter_webrtc")
+include("${FLUTTER_WEBRTC_DIR}/third_party/libwebrtc_version.cmake")
+libwebrtc_resolve_paths("${FLUTTER_WEBRTC_DIR}/third_party")
 target_link_libraries(${BINARY_NAME} PRIVATE
-  "${CMAKE_SOURCE_DIR}/flutter/ephemeral/.plugin_symlinks/flutter_webrtc/third_party/libwebrtc/lib/libwebrtc.dll.lib")
+  "${LIBWEBRTC_DIR}/lib/libwebrtc.dll.lib")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Build the patched libwebrtc shared library from a stage A bundle.
+
+This is stage B from docs/design/obs_whip/libwebrtc_patch_plan.md. It downloads
+(or reuses) the bundle produced by ``stage_a.py``, applies patches 01-03 to the
+pinned libwebrtc-wrapper checkout, compiles the wrapper sources with the
+recorded flags, links ``libwebrtc.so``, and writes the same
+``libwebrtc-linux-x64-release.zip`` layout that third_party/CMakeLists.txt
+expects.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+LIBWEBRTC_DIR = HERE.parents[1]
+VERSIONS_PATH = LIBWEBRTC_DIR / "VERSIONS"
+CACHE_DIR = Path.home() / ".cache" / "sardry-webrtc"
+PATCHES = [
+    "01-receiver-encoded-frames.patch",
+    "02-encoded-video-frame.patch",
+    "03-passthrough-video-encoder.patch",
+]
+
+
+def run(command: list[str], cwd: Path | None = None):
+    print("+ " + " ".join(str(part) for part in command), flush=True)
+    subprocess.run(command, cwd=str(cwd) if cwd else None, check=True)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def clone_at(url: str, commit: str, dest: Path):
+    if (dest / ".git").is_dir():
+        run(["git", "fetch", "--quiet", "origin", commit], cwd=dest)
+    else:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "--quiet", url, str(dest)])
+    run(["git", "checkout", "--quiet", "--force", commit], cwd=dest)
+    run(["git", "clean", "-qdf"], cwd=dest)
+
+
+def fetch_bundle(versions: dict) -> Path:
+    bundle = versions["bundle"]
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = CACHE_DIR / bundle["asset"]
+    expected = bundle.get("sha256", "")
+    if path.is_file() and (not expected or sha256(path) == expected):
+        return path
+    if not bundle.get("url"):
+        raise SystemExit("VERSIONS does not define bundle.url")
+    print(f"downloading {bundle['url']}", flush=True)
+    temporary = path.with_suffix(path.suffix + ".part")
+    urllib.request.urlretrieve(bundle["url"], temporary)
+    if expected and sha256(temporary) != expected:
+        temporary.unlink(missing_ok=True)
+        raise SystemExit("downloaded bundle does not match VERSIONS bundle.sha256")
+    temporary.replace(path)
+    return path
+
+
+def extract_bundle(path: Path, versions: dict) -> Path:
+    target = CACHE_DIR / f"bundle-{versions['release_tag']}"
+    if target.is_dir():
+        return target
+    target.mkdir(parents=True)
+    run(["tar", "--zstd", "-xf", str(path), "-C", str(target)])
+    children = [child for child in target.iterdir() if child.is_dir()]
+    if len(children) == 1:
+        return children[0]
+    return target
+
+
+def rewrite_path(value: str, old_wrapper: str, new_wrapper: Path,
+                 old_src: str, old_out: str, bundle: Path) -> str:
+    if old_wrapper and value.startswith(old_wrapper):
+        return str(new_wrapper) + value[len(old_wrapper):]
+    if old_out and not os.path.isabs(value):
+        candidate = os.path.normpath(os.path.join(old_out, value))
+        if candidate != value:
+            rewritten = rewrite_path(candidate, old_wrapper, new_wrapper,
+                                     old_src, "", bundle)
+            if rewritten != candidate:
+                return rewritten
+        return value
+
+    marker = "/third_party/"
+    if marker in value:
+        index = value.rfind(marker)
+        suffix = value[index + len(marker):]
+        first = suffix.split("/", 1)[0]
+        if first in ("abseil-cpp", "libyuv", "boringssl", "libc++",
+                     "libjpeg_turbo"):
+            return str(bundle / "include" / "third_party" / first) + \
+                ("/" + suffix.split("/", 1)[1] if "/" in suffix else "")
+    if old_out and value.startswith(old_out):
+        return str(bundle / "include" / "gen") + value[len(old_out):]
+    if old_src and value.startswith(old_src):
+        return str(bundle / "include" / "webrtc") + value[len(old_src):]
+    return value
+
+
+def rewrite_arguments(arguments: list[str], old_wrapper: str,
+                      new_wrapper: Path, old_src: str, old_out: str,
+                      bundle: Path) -> list[str]:
+    result = []
+    for argument in arguments:
+        prefix = ""
+        value = argument
+        for candidate in ("-I", "-isystem", "-iquote", "-include"):
+            if value.startswith(candidate) and len(value) > len(candidate):
+                prefix = candidate
+                value = value[len(candidate):]
+                break
+        if prefix or value.startswith("/") or value.startswith("../") or \
+                value.startswith("..\\"):
+            value = rewrite_path(value, old_wrapper, new_wrapper, old_src,
+                                 old_out, bundle)
+        result.append(prefix + value)
+    return result
+
+
+def wrapper_sources(wrapper: Path) -> list[Path]:
+    build_gn = (wrapper / "BUILD.gn").read_text()
+    match = re.search(r"sources = \[(.*?)\]", build_gn, re.S)
+    if not match:
+        raise SystemExit("could not find sources in libwebrtc-wrapper BUILD.gn")
+    names = re.findall(r'"([^"]+\.cc)"', match.group(1))
+    return [wrapper / name for name in names if (wrapper / name).is_file()]
+
+
+def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
+                    obj_dir: Path) -> list[Path]:
+    record = flags["record"]
+    command = record["command"]
+    arguments = shlex.split(command)
+    arguments[0] = os.environ.get("CXX", "clang++")
+    arguments = rewrite_arguments(arguments, flags["source_root"], wrapper,
+                                  flags["webrtc_src_root"], flags["out_dir"],
+                                  bundle)
+
+    try:
+        source_index = arguments.index("-c") + 1
+        arguments.pop(source_index)
+        arguments.pop(source_index - 1)
+    except ValueError:
+        pass
+    try:
+        output_index = arguments.index("-o")
+        arguments.pop(output_index + 1)
+        arguments.pop(output_index)
+    except ValueError:
+        pass
+    # A single dependency file would be overwritten by every source.
+    for option in ("-MF", "-MT", "-MQ"):
+        while option in arguments:
+            index = arguments.index(option)
+            arguments.pop(index + 1)
+            arguments.pop(index)
+
+    objects = []
+    for source in wrapper_sources(wrapper):
+        relative = source.relative_to(wrapper)
+        output = obj_dir / (str(relative).replace("/", "_") + ".o")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        run(arguments + ["-c", str(source), "-o", str(output)])
+        objects.append(output)
+    return objects
+
+
+def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
+                 link_flags: dict, objects: list[Path], output: Path):
+    arguments = shlex.split(link_flags["command"])
+    arguments[0] = os.environ.get("CXX", "clang++")
+    arguments = rewrite_arguments(arguments, compile_flags["source_root"],
+                                  wrapper, compile_flags["webrtc_src_root"],
+                                  compile_flags["out_dir"], bundle)
+
+    filtered = [arguments[0]]
+    skip_next = False
+    for argument in arguments[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if argument == "-o":
+            skip_next = True
+            continue
+        if argument in ("-Wl,--version-script", "-Wl,--dynamic-list"):
+            skip_next = True
+            continue
+        if argument.startswith("-Wl,--version-script=") or \
+                argument.startswith("-Wl,--dynamic-list="):
+            continue
+        if argument.endswith(".o") or argument.endswith(".a"):
+            continue
+        if argument.startswith("/") and ".so" in argument:
+            continue
+        if argument.startswith("-"):
+            filtered.append(argument)
+
+    bundle_libs = [
+        str(bundle / "lib" / "libwebrtc_bundle.a"),
+        str(bundle / "lib" / "libc++.a"),
+        str(bundle / "lib" / "libc++abi.a"),
+    ]
+    run(filtered + [str(item) for item in objects] +
+        ["-Wl,--start-group"] + bundle_libs + ["-Wl,--end-group"] +
+        ["-o", str(output)])
+
+
+def package(wrapper: Path, library: Path, output: Path) -> Path:
+    if output.exists():
+        output.unlink()
+    root = "libwebrtc-linux-x64-release"
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(library, f"{root}/lib/libwebrtc.so")
+        for path in (wrapper / "include").rglob("*"):
+            if path.is_file():
+                archive.write(path, f"{root}/include/{path.relative_to(wrapper / 'include')}")
+        for name in ("LICENSE", "NOTICE"):
+            path = wrapper / name
+            if path.is_file():
+                archive.write(path, f"{root}/{name}")
+    return output
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-dir", default=str(CACHE_DIR / "stage-b"))
+    parser.add_argument("--output", default="")
+    parser.add_argument("--no-verify", action="store_true")
+    args = parser.parse_args()
+
+    versions = json.loads(VERSIONS_PATH.read_text())
+    work = Path(args.work_dir).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+
+    bundle_archive = fetch_bundle(versions)
+    bundle = extract_bundle(bundle_archive, versions)
+    flags_dir = bundle / "flags"
+    compile_flags = json.loads((flags_dir / "compile.json").read_text())
+    link_flags = json.loads((flags_dir / "link.json").read_text())
+
+    wrapper = work / "wrapper"
+    clone_at(versions["repositories"]["wrapper"]["url"],
+             versions["repositories"]["wrapper"]["commit"], wrapper)
+    for patch in PATCHES:
+        run(["git", "apply", "--ignore-whitespace",
+             str(LIBWEBRTC_DIR / "patches" / patch)], cwd=wrapper)
+
+    obj_dir = work / "obj"
+    if obj_dir.exists():
+        shutil.rmtree(obj_dir)
+    obj_dir.mkdir(parents=True)
+    objects = compile_wrapper(wrapper, bundle, compile_flags, obj_dir)
+
+    output_dir = work / "out"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    library = output_dir / "libwebrtc.so"
+    link_wrapper(wrapper, bundle, compile_flags, link_flags, objects, library)
+
+    if not args.no_verify:
+        run([sys.executable, str(HERE.parent / "verify.py"),
+             "--bundle", str(bundle), "--library", str(library)])
+
+    artifact = Path(args.output).resolve() if args.output else \
+        output_dir / "libwebrtc-linux-x64-release.zip"
+    package(wrapper, library, artifact)
+    print(f"asset: {artifact}")
+    print(f"sha256: {sha256(artifact)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,174 @@
+diff --git a/include/rtc_rtp_receiver.h b/include/rtc_rtp_receiver.h
+index a72f2b8..765f759 100644
+--- a/include/rtc_rtp_receiver.h
++++ b/include/rtc_rtp_receiver.h
+@@ -23,6 +23,21 @@ class RTCRtpReceiverObserver {
+   virtual ~RTCRtpReceiverObserver() {}
+ };
+ 
++// Receives encoded video frames from an RTCRtpReceiver without decoding them.
++// The frame data is Annex B and remains valid only for the duration of the
++// call. A receiver can have only one frame transformer, so this cannot be used
++// together with E2EE on the same receiver.
++class RTCEncodedVideoFrameObserver {
++ public:
++  virtual void OnEncodedVideoFrame(const uint8_t* data, size_t size,
++                                   bool is_key_frame, int width, int height,
++                                   uint32_t rtp_timestamp,
++                                   int64_t h264_profile_level_id) = 0;
++
++ protected:
++  virtual ~RTCEncodedVideoFrameObserver() {}
++};
++
+ class RTCRtpReceiver : public RefCountInterface {
+  public:
+   virtual scoped_refptr<RTCMediaTrack> track() const = 0;
+@@ -45,6 +60,19 @@ class RTCRtpReceiver : public RefCountInterface {
+ 
+   virtual void SetJitterBufferMinimumDelay(double delay_seconds) = 0;
+ 
++  // Installs `observer` between the depacketizer and the decoder. While it is
++  // set the receiver does not deliver frames to the decoder, so the observer
++  // must forward or consume them. Pass nullptr to detach it.
++  //
++  // WebRTC supports one frame transformer per receiver. Installing this one
++  // replaces (and is replaced by) the E2EE receiver transformer.
++  virtual void SetEncodedVideoFrameObserver(
++      RTCEncodedVideoFrameObserver* observer) = 0;
++
++  // Asks the sender for a key frame. The current WebRTC API at this milestone
++  // does not expose the PLI path, so implementations are best effort.
++  virtual void RequestKeyFrame() = 0;
++
+   // virtual Vector<RtpSource> GetSources() const = 0;
+ 
+   // virtual void SetFrameDecryptor(
+diff --git a/src/rtc_rtp_receiver_impl.cc b/src/rtc_rtp_receiver_impl.cc
+index 0298fb1..b7c7725 100644
+--- a/src/rtc_rtp_receiver_impl.cc
++++ b/src/rtc_rtp_receiver_impl.cc
+@@ -1,5 +1,6 @@
+ #include "rtc_rtp_receiver_impl.h"
+ 
++#include "api/make_ref_counted.h"
+ #include "base/refcountedobject.h"
+ #include "rtc_audio_track_impl.h"
+ #include "rtc_dtls_transport_impl.h"
+@@ -8,6 +9,34 @@
+ #include "rtc_video_track_impl.h"
+ 
+ namespace libwebrtc {
++
++void EncodedVideoFrameTransformer::SetObserver(
++    RTCEncodedVideoFrameObserver* observer) {
++  webrtc::MutexLock lock(&mutex_);
++  observer_ = observer;
++}
++
++void EncodedVideoFrameTransformer::Transform(
++    std::unique_ptr<webrtc::TransformableFrameInterface> frame) {
++  if (!frame) {
++    return;
++  }
++
++  webrtc::MutexLock lock(&mutex_);
++  if (!observer_) {
++    return;
++  }
++
++  auto* video_frame =
++      static_cast<webrtc::TransformableVideoFrameInterface*>(frame.get());
++  const webrtc::VideoFrameMetadata metadata = video_frame->Metadata();
++  const std::span<const uint8_t> data = video_frame->GetData();
++  observer_->OnEncodedVideoFrame(
++      data.data(), data.size(), video_frame->IsKeyFrame(), metadata.GetWidth(),
++      metadata.GetHeight(), video_frame->GetTimestamp(),
++      /*h264_profile_level_id=*/0);
++}
++
+ RTCRtpReceiverImpl::RTCRtpReceiverImpl(
+     webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver)
+     : rtp_receiver_(rtp_receiver), observer_(nullptr) {}
+@@ -92,4 +121,32 @@ void RTCRtpReceiverImpl::SetJitterBufferMinimumDelay(double delay_seconds) {
+   rtp_receiver_->SetJitterBufferMinimumDelay(delay_seconds);
+ }
+ 
++void RTCRtpReceiverImpl::SetEncodedVideoFrameObserver(
++    RTCEncodedVideoFrameObserver* observer) {
++  if (observer == nullptr) {
++    if (encoded_frame_transformer_.get()) {
++      encoded_frame_transformer_->SetObserver(nullptr);
++    }
++    rtp_receiver_->SetFrameTransformer(nullptr);
++    return;
++  }
++
++  if (!encoded_frame_transformer_.get()) {
++    encoded_frame_transformer_ =
++        webrtc::make_ref_counted<EncodedVideoFrameTransformer>();
++  }
++  encoded_frame_transformer_->SetObserver(observer);
++  rtp_receiver_->SetFrameTransformer(encoded_frame_transformer_);
++}
++
++void RTCRtpReceiverImpl::RequestKeyFrame() {
++  webrtc::scoped_refptr<webrtc::MediaStreamTrackInterface> track =
++      rtp_receiver_->track();
++  if (!track.get() ||
++      track->kind() != webrtc::MediaStreamTrackInterface::kVideoKind) {
++    return;
++  }
++  static_cast<webrtc::VideoTrackInterface*>(track.get())->GenerateKeyFrame();
++}
++
+ }  // namespace libwebrtc
+diff --git a/src/rtc_rtp_receiver_impl.h b/src/rtc_rtp_receiver_impl.h
+index f9fbfac..1c4cb16 100644
+--- a/src/rtc_rtp_receiver_impl.h
++++ b/src/rtc_rtp_receiver_impl.h
+@@ -1,11 +1,28 @@
+ #ifndef LIB_WEBRTC_RTC_RTP_RECEIVER_IMPL_HXX
+ #define LIB_WEBRTC_RTC_RTP_RECEIVER_IMPL_HXX
+ 
++#include "api/frame_transformer_interface.h"
+ #include "api/media_types.h"
+ #include "api/rtp_receiver_interface.h"
++#include "rtc_base/synchronization/mutex.h"
+ #include "rtc_rtp_receiver.h"
+ 
+ namespace libwebrtc {
++
++// Forwards the depacketized, still encoded video frame to an observer. The
++// receiver owns one instance and reuses it when the observer changes.
++class EncodedVideoFrameTransformer : public webrtc::FrameTransformerInterface {
++ public:
++  void SetObserver(RTCEncodedVideoFrameObserver* observer);
++
++  void Transform(
++      std::unique_ptr<webrtc::TransformableFrameInterface> frame) override;
++
++ private:
++  webrtc::Mutex mutex_;
++  RTCEncodedVideoFrameObserver* observer_ = nullptr;
++};
++
+ class RTCRtpReceiverImpl : public RTCRtpReceiver,
+                            webrtc::RtpReceiverObserverInterface {
+  public:
+@@ -23,11 +40,15 @@ class RTCRtpReceiverImpl : public RTCRtpReceiver,
+       scoped_refptr<RTCRtpParameters> parameters) override;
+   virtual void SetObserver(RTCRtpReceiverObserver* observer) override;
+   virtual void SetJitterBufferMinimumDelay(double delay_seconds) override;
++  virtual void SetEncodedVideoFrameObserver(
++      RTCEncodedVideoFrameObserver* observer) override;
++  virtual void RequestKeyFrame() override;
+   webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver();
+ 
+  private:
+   webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver_;
+   RTCRtpReceiverObserver* observer_;
++  webrtc::scoped_refptr<EncodedVideoFrameTransformer> encoded_frame_transformer_;
+ 
+   virtual void OnFirstPacketReceived(webrtc::MediaType media_type) override;
+ 

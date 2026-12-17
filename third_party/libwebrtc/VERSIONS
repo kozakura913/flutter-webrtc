@@ -1,0 +1,54 @@
+{
+  "release_tag": "m150.7871.09-p1",
+  "base_version": "m150.7871.09",
+  "repositories": {
+    "webrtc": {
+      "url": "https://github.com/webrtc-sdk/webrtc",
+      "commit": "bcc1cac333ec91dde4fbc7ae5bc92008ed76c85e"
+    },
+    "wrapper": {
+      "url": "https://github.com/webrtc-sdk/libwebrtc-wrapper",
+      "commit": "030d6cb35cd9a90ed4309cd5da339922adcb6c4c"
+    },
+    "webrtc_build": {
+      "url": "https://github.com/webrtc-sdk/webrtc-build",
+      "commit": "3029d2c10199bdef1bd53d3942766bf6a26bc4f8"
+    }
+  },
+  "bundle": {
+    "asset": "webrtc-bundle-linux-x64.tar.zst",
+    "url": "https://github.com/kozakura913/flutter-webrtc/releases/download/m150.7871.09-p1/webrtc-bundle-linux-x64.tar.zst",
+    "sha256": ""
+  },
+  "gn_args": [
+    "target_os=\"linux\"",
+    "target_cpu=\"x64\"",
+    "is_debug=false",
+    "symbol_level=0",
+    "use_custom_libcxx=true",
+    "rtc_include_tests=false",
+    "rtc_use_h264=true",
+    "ffmpeg_branding=\"Chrome\"",
+    "rtc_use_pipewire=true",
+    "rtc_use_x11=true",
+    "rtc_libvpx_build_vp9=true",
+    "use_rtti=true",
+    "rtc_enable_protobuf=false",
+    "enable_libaom=false",
+    "rtc_use_h265=false"
+  ],
+  "clang": {
+    "revision": "",
+    "package": ""
+  },
+  "sysroot": {
+    "path": "",
+    "sha256": ""
+  },
+  "patches": {
+    "01-receiver-encoded-frames.patch": "298983d4fa7545b0f40f4c981b97dd3b09fa6131706c173201c076aff5697139",
+    "02-encoded-video-frame.patch": "8114bced016a7d31d82bb485121ee47c05e9d057b7efa9fe08d48dc054553987",
+    "03-passthrough-video-encoder.patch": "bce1b2f79ffffadf4e76e4c1ba91c103b380f57983f22fa99cbf457c698091ab",
+    "core/add-webrtc-bundle-target.patch": "96dac669e8cca5e7a19da995f473df17151ee592fb1e87590cd868843655e809"
+  }
+}
