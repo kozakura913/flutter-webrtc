@@ -33,26 +33,45 @@ jobs:
           path: ~/.cache/sardry-webrtc
           key: libwebrtc-bundle-${{ hashFiles('third_party/libwebrtc/VERSIONS') }}
 
+      - name: Check bundle release
+        id: bundle
+        run: |
+          set -euo pipefail
+          url=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['bundle']['url'])")
+          asset=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['bundle']['asset'])")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          if [ -f "$HOME/.cache/sardry-webrtc/$asset" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "using cached $asset"
+          elif curl -fsIL --retry 3 "$url" >/dev/null; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::libwebrtc bundle is not published at $url; skipping stage B"
+          fi
+
       - name: Build patched libwebrtc
+        if: steps.bundle.outputs.available == 'true'
         run: |
           set -euxo pipefail
           python3 third_party/libwebrtc/scripts/stage_b.py \
-            --work-dir /mnt/libwebrtc-stage-b
+            --work-dir "$RUNNER_TEMP/libwebrtc-stage-b"
 
       - name: Upload artifact
+        if: steps.bundle.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: libwebrtc-linux-x64-release
-          path: /mnt/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip
+          path: ${{ runner.temp }}/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip
 
       - name: Publish on tag
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && steps.bundle.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euxo pipefail
-          asset=/mnt/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip
+          asset="$RUNNER_TEMP/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip"
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "$TAG" --notes "libwebrtc $TAG"
           gh release upload "$TAG" "$asset" --clobber
