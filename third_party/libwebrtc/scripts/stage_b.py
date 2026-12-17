@@ -59,7 +59,13 @@ def clone_at(url: str, commit: str, dest: Path):
     run(["git", "clean", "-qdf"], cwd=dest)
 
 
-def fetch_bundle(versions: dict) -> Path:
+def fetch_bundle(versions: dict, explicit: str = "") -> Path:
+    if explicit:
+        path = Path(explicit).resolve()
+        if not path.is_file():
+            raise SystemExit(f"bundle not found: {path}")
+        return path
+
     bundle = versions["bundle"]
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path = CACHE_DIR / bundle["asset"]
@@ -247,6 +253,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", default=str(CACHE_DIR / "stage-b"))
     parser.add_argument("--output", default="")
+    parser.add_argument("--bundle", default="",
+                        help="local stage A bundle archive (skips the release download)")
     parser.add_argument("--no-verify", action="store_true")
     args = parser.parse_args()
 
@@ -254,7 +262,7 @@ def main() -> int:
     work = Path(args.work_dir).resolve()
     work.mkdir(parents=True, exist_ok=True)
 
-    bundle_archive = fetch_bundle(versions)
+    bundle_archive = fetch_bundle(versions, args.bundle)
     bundle = extract_bundle(bundle_archive, versions)
     flags_dir = bundle / "flags"
     compile_flags = json.loads((flags_dir / "compile.json").read_text())
