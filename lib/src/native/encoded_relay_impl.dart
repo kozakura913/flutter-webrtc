@@ -1,0 +1,202 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
+import 'package:webrtc_interface/webrtc_interface.dart';
+
+import '../encoded_relay.dart';
+import 'rtc_peerconnection_impl.dart';
+import 'rtc_rtp_receiver_impl.dart';
+import 'utils.dart';
+
+/// Forwards an already encoded H.264 stream from an [RTCRtpReceiver] to a
+/// local video source, without decoding or re-encoding it.
+///
+/// The relay source can be used as a screen share source id:
+/// `getDisplayMedia({'video': {'deviceId': {'exact': relay.displaySourceId}}})`.
+///
+/// Linux only for the PoC. The native side requires a patched libwebrtc build
+/// (see third_party/libwebrtc).
+class EncodedRelay {
+  EncodedRelay._(this._id) {
+    _eventSubscription = _eventChannelFor(_id)
+        .receiveBroadcastStream()
+        .listen(eventListener, onError: errorListener);
+  }
+
+  final String _id;
+  final StreamController<EncodedRelayEvent> _events =
+      StreamController<EncodedRelayEvent>.broadcast();
+  StreamSubscription<dynamic>? _eventSubscription;
+  bool _disposed = false;
+
+  /// Whether the native build includes encoded relay support.
+  static Future<bool> isSupported() async {
+    if (!WebRTC.platformIsLinux) {
+      return false;
+    }
+    try {
+      final response = await WebRTC.invokeMethod<bool, dynamic>(
+        'encodedRelayIsSupported',
+      );
+      return response ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Creates a relay for [receiver].
+  ///
+  /// Throws [UnsupportedError] when the native build does not include the
+  /// feature.
+  static Future<EncodedRelay> create(
+    RTCPeerConnection pc,
+    RTCRtpReceiver receiver,
+  ) async {
+    if (!await isSupported()) {
+      throw UnsupportedError(
+        'EncodedRelay is not supported by this build or platform',
+      );
+    }
+    if (pc is! RTCPeerConnectionNative) {
+      throw ArgumentError.value(pc, 'pc', 'must be a native peer connection');
+    }
+    if (receiver is! RTCRtpReceiverNative) {
+      throw ArgumentError.value(
+        receiver,
+        'receiver',
+        'must be a native receiver',
+      );
+    }
+    if (receiver.peerConnectionId != pc.peerConnectionId) {
+      throw ArgumentError(
+        'receiver does not belong to the supplied peer connection',
+      );
+    }
+
+    try {
+      final response = await WebRTC.invokeMethod(
+        'createEncodedRelay',
+        <String, dynamic>{
+          'peerConnectionId': pc.peerConnectionId,
+          'receiverId': receiver.receiverId,
+        },
+      );
+      final relayId = response['relayId'];
+      if (relayId is! String || relayId.isEmpty) {
+        throw StateError('createEncodedRelay returned no relayId');
+      }
+      return EncodedRelay._(relayId);
+    } on PlatformException catch (e) {
+      throw 'Unable to EncodedRelay::create: ${e.message}';
+    }
+  }
+
+  /// Native relay id.
+  String get id => _id;
+
+  /// Source id to pass to `getDisplayMedia` to create a local track fed by
+  /// this relay.
+  String get displaySourceId => 'whip-relay:$_id';
+
+  /// Relay lifecycle events.
+  Stream<EncodedRelayEvent> get events => _events.stream;
+
+  /// Current counters and resolution.
+  Future<EncodedRelayStats> getStats() async {
+    try {
+      final response = await WebRTC.invokeMethod(
+        'encodedRelayGetStats',
+        <String, dynamic>{'relayId': _id},
+      );
+      return EncodedRelayStats(
+        frames: _asInt(response['frames']),
+        keyFrames: _asInt(response['keyFrames']),
+        dropped: _asInt(response['dropped']),
+        width: _asInt(response['width']),
+        height: _asInt(response['height']),
+      );
+    } on PlatformException catch (e) {
+      throw 'Unable to EncodedRelay::getStats: ${e.message}';
+    }
+  }
+
+  /// Asks the sender for a key frame. The current OBS WHIP output ignores
+  /// PLI, so this is best effort.
+  Future<void> requestKeyFrame() async {
+    try {
+      await WebRTC.invokeMethod(
+        'encodedRelayRequestKeyFrame',
+        <String, dynamic>{'relayId': _id},
+      );
+    } on PlatformException catch (e) {
+      throw 'Unable to EncodedRelay::requestKeyFrame: ${e.message}';
+    }
+  }
+
+  /// Stops forwarding and ends the local tracks created from this relay.
+  Future<void> dispose() async {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+
+    await _eventSubscription?.cancel();
+    _eventSubscription = null;
+    await _events.close();
+
+    try {
+      await WebRTC.invokeMethod('disposeEncodedRelay', <String, dynamic>{
+        'relayId': _id,
+      });
+    } on PlatformException catch (e) {
+      throw 'Unable to EncodedRelay::dispose: ${e.message}';
+    }
+  }
+
+  EventChannel _eventChannelFor(String relayId) {
+    return EventChannel('FlutterWebRTC/encodedRelayEvent$relayId');
+  }
+
+  void errorListener(Object obj) {
+    if (obj is Exception) {
+      throw obj;
+    }
+  }
+
+  /// Parses one native event. Public so unit tests can drive it directly.
+  void eventListener(dynamic event) {
+    if (_disposed) {
+      return;
+    }
+    final Map<dynamic, dynamic> map = event;
+    switch (map['event']) {
+      case 'firstKeyFrame':
+        _events.add(const EncodedRelayFirstKeyFrame());
+        break;
+      case 'resolutionChanged':
+        _events.add(
+          EncodedRelayResolutionChanged(
+            _asInt(map['width']),
+            _asInt(map['height']),
+          ),
+        );
+        break;
+      case 'ended':
+        _events.add(const EncodedRelayEnded());
+        break;
+    }
+  }
+
+  static int _asInt(dynamic value) {
+    if (value is int) {
+      return value;
+    }
+    if (value is num) {
+      return value.toInt();
+    }
+    return 0;
+  }
+}

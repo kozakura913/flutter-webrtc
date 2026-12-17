@@ -18,7 +18,8 @@ FlutterWebRTC::FlutterWebRTC(FlutterWebRTCPlugin* plugin)
       FlutterScreenCapture::FlutterScreenCapture(this),
       FlutterDataChannel::FlutterDataChannel(this),
       FlutterFrameCryptor::FlutterFrameCryptor(this),
-      FlutterDataPacketCryptor::FlutterDataPacketCryptor(this) {}
+      FlutterDataPacketCryptor::FlutterDataPacketCryptor(this),
+      FlutterEncodedRelay::FlutterEncodedRelay(this) {}
 
 FlutterWebRTC::~FlutterWebRTC() {}
 
@@ -1401,7 +1402,11 @@ void FlutterWebRTC::HandleMethodCall(
       initLoggerCallback(severity);
     }
   } else {
-    if (HandleFrameCryptorMethodCall(method_call, std::move(result), &result)) {
+    if (HandleEncodedRelayMethodCall(method_call, std::move(result),
+                                     &result)) {
+      return;
+    } else if (HandleFrameCryptorMethodCall(method_call, std::move(result),
+                                            &result)) {
       return;
     } else if (HandleDataPacketCryptorMethodCall(method_call, std::move(result),
                                                  &result)) {
@@ -1410,6 +1415,20 @@ void FlutterWebRTC::HandleMethodCall(
       result->NotImplemented();
     }
   }
+}
+
+void FlutterWebRTC::GetDisplayMediaFromEncodedRelay(
+    const std::string& source_id,
+    const EncodableMap& constraints,
+    std::unique_ptr<MethodResultProxy> result) {
+  FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
+      source_id, constraints, std::move(result));
+}
+
+void FlutterWebRTC::OnPeerConnectionClosed(
+    const std::string& peer_connection_id) {
+  FlutterEncodedRelay::DisposeEncodedRelaysForPeerConnection(
+      peer_connection_id);
 }
 
 void FlutterWebRTC::initLoggerCallback(RTCLoggingSeverity severity) {

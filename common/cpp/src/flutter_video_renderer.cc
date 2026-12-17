@@ -32,9 +32,23 @@ const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(
       pixel_buffer_->height = frame_->height();
     }
 
-    frame_->ConvertToARGB(RTCVideoFrame::Type::kABGR, rgb_buffer_.get(), 0,
-                          static_cast<int>(pixel_buffer_->width),
-                          static_cast<int>(pixel_buffer_->height));
+#if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
+    // Encoded relay frames carry Annex B bytes, not pixels, so they cannot be
+    // converted to ARGB.
+    if (frame_->is_encoded()) {
+      mutex_.unlock();
+      return nullptr;
+    }
+#endif
+
+    const int converted = frame_->ConvertToARGB(
+        RTCVideoFrame::Type::kABGR, rgb_buffer_.get(), 0,
+        static_cast<int>(pixel_buffer_->width),
+        static_cast<int>(pixel_buffer_->height));
+    if (converted < 0) {
+      mutex_.unlock();
+      return nullptr;
+    }
 
     pixel_buffer_->buffer = rgb_buffer_.get();
     mutex_.unlock();
@@ -45,6 +59,13 @@ const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(
 }
 
 void FlutterVideoRenderer::OnFrame(scoped_refptr<RTCVideoFrame> frame) {
+#if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
+  // A relay track delivers encoded frames. Do not let them reach the texture;
+  // the passthrough stream has no local preview.
+  if (frame.get() == nullptr || frame->is_encoded()) {
+    return;
+  }
+#endif
   if (!first_frame_rendered) {
     EncodableMap params;
     params[EncodableValue("event")] = "didFirstFrameRendered";

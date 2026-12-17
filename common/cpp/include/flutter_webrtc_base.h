@@ -34,6 +34,7 @@ class FlutterVideoRenderer;
 class FlutterRTCDataChannelObserver;
 class FlutterPeerConnectionObserver;
 class RemoteAudioRnnoiseEngine;
+class FlutterEncodedRelay;
 
 class FlutterWebRTCBase {
  public:
@@ -44,6 +45,7 @@ class FlutterWebRTCBase {
   friend class FlutterPeerConnectionObserver;
   friend class FlutterScreenCapture;
   friend class FlutterFrameCryptor;
+  friend class FlutterEncodedRelay;
   friend class FlutterDataPacketCryptor;
   enum ParseConstraintType { kMandatory, kOptional };
 
@@ -134,6 +136,19 @@ class FlutterWebRTCBase {
 
   libwebrtc::scoped_refptr<libwebrtc::KeyProvider> GetKeyProviderForId(
       const std::string& keyProviderId);
+
+  // Handles a getDisplayMedia request whose source id names an encoded relay
+  // ("whip-relay:<id>"). The desktop builds override this through
+  // FlutterEncodedRelay; the default reports that the feature is unavailable.
+  virtual void GetDisplayMediaFromEncodedRelay(
+      const std::string& source_id,
+      const EncodableMap& constraints,
+      std::unique_ptr<MethodResultProxy> result);
+
+  // Called before a peer connection is closed or disposed, so per-connection
+  // state such as encoded relays can be torn down while the connection still
+  // exists.
+  virtual void OnPeerConnectionClosed(const std::string& peer_connection_id) {}
 
   RemoteAudioRnnoiseEngine* remote_audio_rnnoise() {
     return remote_audio_rnnoise_.get();

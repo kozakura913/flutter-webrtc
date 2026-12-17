@@ -505,4 +505,14 @@ libwebrtc::scoped_refptr<libwebrtc::KeyProvider> FlutterWebRTCBase::GetKeyProvid
   return nullptr;
 }
 
+void FlutterWebRTCBase::GetDisplayMediaFromEncodedRelay(
+    const std::string& source_id,
+    const EncodableMap& constraints,
+    std::unique_ptr<MethodResultProxy> result) {
+  (void)source_id;
+  (void)constraints;
+  result->Error("GetDisplayMediaFailed",
+                "Encoded relay is not supported by this build");
+}
+
 }  // namespace flutter_webrtc_plugin
