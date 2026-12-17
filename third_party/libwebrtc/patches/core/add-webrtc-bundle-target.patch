@@ -39,3 +39,28 @@ diff --git a/BUILD.gn b/BUILD.gn
    # is working.
    if (rtc_include_tests && !is_asan) {
      rtc_executable("webrtc_lib_link_test") {
+diff --git a/libwebrtc/BUILD.gn b/libwebrtc/BUILD.gn
+--- a/libwebrtc/BUILD.gn
++++ b/libwebrtc/BUILD.gn
+@@ -322,12 +322,13 @@
+         "//third_party/libjpeg_turbo:libjpeg",
+       ]
+     }
+   }
+ }
+ 
++if (rtc_include_tests) {
+ rtc_test("libwebrtc_cpp_api_unittests") {
+   testonly = true
+ 
+   sources = [
+      "test/field_trials.test.cc",
+      "test/peerconnection_factory.test.cc",
+@@ -344,6 +345,7 @@
+     ":libwebrtc",
+     "//testing/gtest",
+     "//test:test_support",
+     "//test:test_main",
+   ]
+ }
++}

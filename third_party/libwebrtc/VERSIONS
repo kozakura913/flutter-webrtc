@@ -49,6 +49,6 @@
     "01-receiver-encoded-frames.patch": "298983d4fa7545b0f40f4c981b97dd3b09fa6131706c173201c076aff5697139",
     "02-encoded-video-frame.patch": "8114bced016a7d31d82bb485121ee47c05e9d057b7efa9fe08d48dc054553987",
     "03-passthrough-video-encoder.patch": "bce1b2f79ffffadf4e76e4c1ba91c103b380f57983f22fa99cbf457c698091ab",
-    "core/add-webrtc-bundle-target.patch": "96dac669e8cca5e7a19da995f473df17151ee592fb1e87590cd868843655e809"
+    "core/add-webrtc-bundle-target.patch": "404035b6ef7345a979d9b716f69b050c29d3545325a0a64de8d1f6bb72c8d3fb"
   }
 }
