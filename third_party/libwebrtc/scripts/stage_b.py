@@ -283,6 +283,21 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
     filtered = [arguments[0]]
     libraries = []
     skip_next = False
+    # Keep --sysroot (merging the two-argument form) so that libc, libm, and
+    # the X11/GLib libraries come from the bundle's sysroot instead of the
+    # build host. Otherwise the shared library picks up the host's newer glibc
+    # symbol versions and cannot be loaded on older distributions.
+    merged = []
+    index = 0
+    while index < len(arguments):
+        if arguments[index] == "--sysroot" and index + 1 < len(arguments):
+            merged.append("--sysroot=" + arguments[index + 1])
+            index += 2
+        else:
+            merged.append(arguments[index])
+            index += 1
+    arguments = merged
+
     for argument in arguments[1:]:
         if skip_next:
             skip_next = False
@@ -290,11 +305,8 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
         if argument == "-o":
             skip_next = True
             continue
-        if argument in ("-Wl,--version-script", "-Wl,--dynamic-list",
-                        "--sysroot"):
+        if argument in ("-Wl,--version-script", "-Wl,--dynamic-list"):
             skip_next = True
-            continue
-        if argument.startswith("--sysroot="):
             continue
         if argument == "-L":
             skip_next = True

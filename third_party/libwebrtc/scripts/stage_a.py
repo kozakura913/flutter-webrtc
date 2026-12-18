@@ -134,6 +134,20 @@ def copy_headers(src_dir: Path, out_dir: Path, bundle: Path):
             shutil.copytree(source, bundle / "include" / name,
                             dirs_exist_ok=True)
 
+    # The recorded flags link with --sysroot, so ship its libraries and crt
+    # objects too. Stage B then links against the same glibc and X11/GLib as
+    # stage A instead of the build host's newer symbol versions.
+    for sysroot in (src_dir / "build" / "linux").glob("*-sysroot"):
+        if not sysroot.is_dir():
+            continue
+        relative = sysroot.relative_to(src_dir)
+        for name in ("lib", "lib64", "usr/lib", "usr/lib64"):
+            source = sysroot / name
+            if source.is_dir():
+                shutil.copytree(
+                    source, bundle / "include" / "webrtc" / relative / name,
+                    dirs_exist_ok=True, symlinks=True)
+
     # Chromium's generated libc++ headers (__config_site, __assertion_handler)
     # live in buildtools/third_party/libc++, not in the libc++ source include
     # directory. libc++ headers include them, so ship them alongside the copy.

@@ -120,10 +120,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils clang git lld ninja-build python3 unzip zstd \
-            libglib2.0-dev libx11-dev libxcomposite-dev libxdamage-dev \
-            libxext-dev libxfixes-dev libxrandr-dev libxrender-dev \
-            libxtst-dev libgbm-dev libdrm-dev
+            binutils clang git lld ninja-build python3 unzip zstd
 
       - name: Resolve bundle name
         id: paths
