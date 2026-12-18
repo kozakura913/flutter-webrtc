@@ -23,6 +23,6 @@ The Linux release tag in `third_party/libwebrtc_version.ini` must match
 persistent store: it downloads the bundle when present, otherwise runs stage A
 and uploads the result. The actions cache is only a speed-up. `release_tag` is
 also the bundle cache key, so bump it when the WebRTC commit, the core GN patch,
-or the GN args change. The same job also uploads the final
+the GN args, or the bundle layout change. The same job also uploads the final
 `libwebrtc-linux-x64-release.zip` to the Release so the plugin's CMake can
 download it. `libwebrtc-bundle.yml` remains a manual rebuild/publish fallback.

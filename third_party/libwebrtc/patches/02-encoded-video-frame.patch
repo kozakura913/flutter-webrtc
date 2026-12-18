@@ -56,7 +56,7 @@ index 88ef99b..237fd0c 100644
    libwebrtc::scoped_refptr<libwebrtc::VideoFrameBufferImpl> input(
        new libwebrtc::RefCountedObject<libwebrtc::VideoFrameBufferImpl>(
 diff --git a/src/rtc_video_frame_impl.cc b/src/rtc_video_frame_impl.cc
-index a692ec1..a7b9994 100644
+index a692ec1..da577fa 100644
 --- a/src/rtc_video_frame_impl.cc
 +++ b/src/rtc_video_frame_impl.cc
 @@ -1,6 +1,9 @@
@@ -129,15 +129,10 @@ index a692ec1..a7b9994 100644
  
    webrtc::scoped_refptr<webrtc::I420Buffer> dest =
        webrtc::I420Buffer::Create(dest_width, dest_height);
-@@ -136,15 +156,56 @@ scoped_refptr<RTCVideoFrame> RTCVideoFrame::Create(int width, int height,
+@@ -148,4 +168,58 @@ scoped_refptr<RTCVideoFrame> RTCVideoFrame::Create(
    return frame;
  }
  
--scoped_refptr<RTCVideoFrame> RTCVideoFrame::Create(
--    int width, int height, const uint8_t* data_y, int stride_y,
--    const uint8_t* data_u, int stride_u, const uint8_t* data_v, int stride_v) {
--  webrtc::scoped_refptr<webrtc::I420Buffer> i420_buffer = webrtc::I420Buffer::Copy(
--      width, height, data_y, stride_y, data_u, stride_u, data_v, stride_v);
 +scoped_refptr<RTCVideoFrame> RTCVideoFrame::CreateEncoded(
 +    const uint8_t* annexb, size_t size, int width, int height,
 +    bool is_key_frame, VideoRotation rotation) {
@@ -166,14 +161,14 @@ index a692ec1..a7b9994 100644
 +      }
 +    }
 +  }
- 
++
 +  webrtc::scoped_refptr<EncodedVideoFrameBuffer> buffer =
 +      webrtc::make_ref_counted<EncodedVideoFrameBuffer>(
 +          std::move(data), width, height, is_key_frame);
-   scoped_refptr<VideoFrameBufferImpl> frame =
-       scoped_refptr<VideoFrameBufferImpl>(
--          new RefCountedObject<VideoFrameBufferImpl>(i420_buffer));
-+          new RefCountedObject<VideoFrameBufferImpl>(buffer));
++  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer = buffer;
++  scoped_refptr<VideoFrameBufferImpl> frame =
++      scoped_refptr<VideoFrameBufferImpl>(
++          new RefCountedObject<VideoFrameBufferImpl>(frame_buffer));
 +
 +  switch (rotation) {
 +    case RTCVideoFrame::kVideoRotation_90:
@@ -189,9 +184,10 @@ index a692ec1..a7b9994 100644
 +      frame->set_rotation(webrtc::kVideoRotation_0);
 +      break;
 +  }
-   return frame;
- }
- 
++  return frame;
++}
++
+ }  // namespace libwebrtc
 diff --git a/src/rtc_video_frame_impl.h b/src/rtc_video_frame_impl.h
 index cf40b73..ec18b73 100644
 --- a/src/rtc_video_frame_impl.h

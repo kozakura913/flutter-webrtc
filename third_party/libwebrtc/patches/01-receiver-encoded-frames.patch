@@ -45,7 +45,7 @@ index a72f2b8..765f759 100644
  
    // virtual void SetFrameDecryptor(
 diff --git a/src/rtc_rtp_receiver_impl.cc b/src/rtc_rtp_receiver_impl.cc
-index 0298fb1..b7c7725 100644
+index 0298fb1..68efd41 100644
 --- a/src/rtc_rtp_receiver_impl.cc
 +++ b/src/rtc_rtp_receiver_impl.cc
 @@ -1,5 +1,6 @@
@@ -90,7 +90,7 @@ index 0298fb1..b7c7725 100644
  RTCRtpReceiverImpl::RTCRtpReceiverImpl(
      webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver)
      : rtp_receiver_(rtp_receiver), observer_(nullptr) {}
-@@ -92,4 +121,32 @@ void RTCRtpReceiverImpl::SetJitterBufferMinimumDelay(double delay_seconds) {
+@@ -92,4 +121,35 @@ void RTCRtpReceiverImpl::SetJitterBufferMinimumDelay(double delay_seconds) {
    rtp_receiver_->SetJitterBufferMinimumDelay(delay_seconds);
  }
  
@@ -119,7 +119,10 @@ index 0298fb1..b7c7725 100644
 +      track->kind() != webrtc::MediaStreamTrackInterface::kVideoKind) {
 +    return;
 +  }
-+  static_cast<webrtc::VideoTrackInterface*>(track.get())->GenerateKeyFrame();
++  auto* video_track = static_cast<webrtc::VideoTrackInterface*>(track.get());
++  if (video_track->GetSource() != nullptr) {
++    video_track->GetSource()->GenerateKeyFrame();
++  }
 +}
 +
  }  // namespace libwebrtc

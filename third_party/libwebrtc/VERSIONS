@@ -1,5 +1,5 @@
 {
-  "release_tag": "m150.7871.09-p2",
+  "release_tag": "m150.7871.09-p3",
   "base_version": "m150.7871.09",
   "repositories": {
     "webrtc": {
@@ -17,7 +17,7 @@
   },
   "bundle": {
     "asset": "webrtc-bundle-linux-x64.tar.zst",
-    "url": "https://github.com/kozakura913/flutter-webrtc/releases/download/m150.7871.09-p2/webrtc-bundle-linux-x64.tar.zst",
+    "url": "https://github.com/kozakura913/flutter-webrtc/releases/download/m150.7871.09-p3/webrtc-bundle-linux-x64.tar.zst",
     "sha256": ""
   },
   "gn_args": [
@@ -46,8 +46,8 @@
     "sha256": ""
   },
   "patches": {
-    "01-receiver-encoded-frames.patch": "298983d4fa7545b0f40f4c981b97dd3b09fa6131706c173201c076aff5697139",
-    "02-encoded-video-frame.patch": "8114bced016a7d31d82bb485121ee47c05e9d057b7efa9fe08d48dc054553987",
+    "01-receiver-encoded-frames.patch": "99be0ff58ade359942985279318c98825ddb4566729fac14e3dce1fde1757297",
+    "02-encoded-video-frame.patch": "1102a8e1442227d6f92606b49fbe16d61231a3f746b6213a869b27e775212d2b",
     "03-passthrough-video-encoder.patch": "bce1b2f79ffffadf4e76e4c1ba91c103b380f57983f22fa99cbf457c698091ab",
     "core/add-webrtc-bundle-target.patch": "fe0320aab993a542e6d4a43de2575c26f11e9cfed0298eeb514ebf6d419e9620"
   }

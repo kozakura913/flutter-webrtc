@@ -154,13 +154,23 @@ def rewrite_path(value: str, old_wrapper: str, new_wrapper: Path,
                 return rewritten
         return value
 
+    # Chromium's generated libc++ headers (__assertion_handler and
+    # __config_site) are in buildtools/third_party/libc++, not in the libc++
+    # source include directory. Check this before the generic third_party
+    # mapping below, which would otherwise point at the libc++ sources.
+    buildtools_marker = "/buildtools/third_party/"
+    if buildtools_marker in value:
+        index = value.rfind(buildtools_marker)
+        suffix = value[index + len(buildtools_marker):]
+        return str(bundle / "include" / "buildtools" / "third_party" / suffix)
+
     marker = "/third_party/"
     if marker in value:
         index = value.rfind(marker)
         suffix = value[index + len(marker):]
         first = suffix.split("/", 1)[0]
         if first in ("abseil-cpp", "libyuv", "boringssl", "libc++",
-                     "libjpeg_turbo"):
+                     "libc++abi", "libjpeg_turbo"):
             return str(bundle / "include" / "third_party" / first) + \
                 ("/" + suffix.split("/", 1)[1] if "/" in suffix else "")
     if old_out and value.startswith(old_out):
@@ -196,7 +206,20 @@ def rewrite_arguments(arguments: list[str], old_wrapper: str,
     return result
 
 
-def wrapper_sources(wrapper: Path) -> list[Path]:
+def wrapper_sources(wrapper: Path, flags: dict) -> list[Path]:
+    recorded = flags.get("sources")
+    if recorded:
+        names = list(recorded)
+        # Patches may add sources that GN did not know about in stage A.
+        for patch in PATCHES:
+            text = (LIBWEBRTC_DIR / "patches" / patch).read_text()
+            for match in re.finditer(
+                    r"^\+\+\+ b/(.+\.(?:cc|cpp|c))\s*$", text, re.M):
+                name = match.group(1)
+                if name not in names and (wrapper / name).is_file():
+                    names.append(name)
+        return [wrapper / name for name in names if (wrapper / name).is_file()]
+
     build_gn = (wrapper / "BUILD.gn").read_text()
     match = re.search(r"sources = \[(.*?)\]", build_gn, re.S)
     if not match:
@@ -214,6 +237,10 @@ def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
     arguments = rewrite_arguments(arguments, flags["source_root"], wrapper,
                                   flags["webrtc_src_root"], flags["out_dir"],
                                   bundle)
+    # The recorded -I../.. pointed at the WebRTC source root, where includes
+    # such as "third_party/libyuv/include/libyuv.h" resolved. The bundle packs
+    # those directories under include/, so expose that directory as a root.
+    arguments.append(f"-I{bundle / 'include'}")
 
     try:
         source_index = arguments.index("-c") + 1
@@ -235,7 +262,7 @@ def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
             arguments.pop(index)
 
     objects = []
-    for source in wrapper_sources(wrapper):
+    for source in wrapper_sources(wrapper, flags):
         relative = source.relative_to(wrapper)
         output = obj_dir / (str(relative).replace("/", "_") + ".o")
         output.parent.mkdir(parents=True, exist_ok=True)

@@ -114,17 +114,35 @@ def copy_headers(src_dir: Path, out_dir: Path, bundle: Path):
     if generated.is_dir():
         shutil.copytree(generated, bundle / "include" / "gen", dirs_exist_ok=True)
 
+    # Keep the source-tree-relative layout so the recorded compile flags (for
+    # example ../../third_party/libc++/src/include) map straight into the
+    # bundle.
     third_party_sources = {
-        "abseil-cpp": src_dir / "third_party" / "abseil-cpp",
-        "libyuv": src_dir / "third_party" / "libyuv",
-        "boringssl": src_dir / "third_party" / "boringssl" / "src" / "include",
-        "libc++": src_dir / "third_party" / "libc++" / "src" / "include",
-        "libjpeg_turbo": src_dir / "third_party" / "libjpeg_turbo",
+        "third_party/abseil-cpp": src_dir / "third_party" / "abseil-cpp",
+        "third_party/boringssl/src/include":
+            src_dir / "third_party" / "boringssl" / "src" / "include",
+        "third_party/libc++/src/include":
+            src_dir / "third_party" / "libc++" / "src" / "include",
+        "third_party/libc++abi/src/include":
+            src_dir / "third_party" / "libc++abi" / "src" / "include",
+        "third_party/libjpeg_turbo":
+            src_dir / "third_party" / "libjpeg_turbo",
+        "third_party/libyuv": src_dir / "third_party" / "libyuv",
     }
     for name, source in third_party_sources.items():
         if source.is_dir():
-            shutil.copytree(source, bundle / "include" / "third_party" / name,
+            shutil.copytree(source, bundle / "include" / name,
                             dirs_exist_ok=True)
+
+    # Chromium's generated libc++ headers (__config_site, __assertion_handler)
+    # live in buildtools/third_party/libc++, not in the libc++ source include
+    # directory. libc++ headers include them, so ship them alongside the copy.
+    generated_libcxx = src_dir / "buildtools" / "third_party" / "libc++"
+    libcxx_generated_dest = bundle / "include" / "buildtools" / \
+        "third_party" / "libc++"
+    if generated_libcxx.is_dir():
+        shutil.copytree(generated_libcxx, libcxx_generated_dest,
+                        dirs_exist_ok=True)
 
     # libc++ needs the generated ABI configuration. It is normally produced in
     # the build tree; copy it when present, otherwise write the Chromium ABI
@@ -132,7 +150,7 @@ def copy_headers(src_dir: Path, out_dir: Path, bundle: Path):
     config_site = next(
         (path for root in (src_dir, out_dir)
          for path in root.rglob("__config_site") if path.is_file()), None)
-    config_dest = bundle / "include" / "third_party" / "libc++" / "__config_site"
+    config_dest = libcxx_generated_dest / "__config_site"
     config_dest.parent.mkdir(parents=True, exist_ok=True)
     if config_site is not None:
         shutil.copy2(config_site, config_dest)
@@ -246,6 +264,24 @@ def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
     if record is None:
         raise SystemExit("no libwebrtc wrapper compile command in compile_commands.json")
 
+    # Record the exact source list GN built (including sources behind
+    # platform conditionals such as libwebrtc_desktop_capture) so stage B does
+    # not have to re-evaluate BUILD.gn.
+    wrapper_root = (src_dir / "libwebrtc").resolve()
+    wrapper_sources = set()
+    for item in records:
+        path = os.path.normpath(os.path.join(
+            item.get("directory", str(out_dir)), item["file"]))
+        try:
+            relative = Path(path).resolve().relative_to(wrapper_root)
+        except ValueError:
+            continue
+        if relative.parts and relative.parts[0] == "src" and \
+                relative.suffix in (".cc", ".cpp", ".c"):
+            wrapper_sources.add(str(relative))
+    if not wrapper_sources:
+        raise SystemExit("no libwebrtc wrapper sources in compile_commands.json")
+
     command = record.get("command")
     if command is None:
         command = " ".join(shlex.quote(part) for part in record["arguments"])
@@ -254,6 +290,7 @@ def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
         "source_root": str(src_dir / "libwebrtc"),
         "webrtc_src_root": str(src_dir),
         "out_dir": str(out_dir),
+        "sources": sorted(wrapper_sources),
         "record": {
             "command": command,
             "directory": record.get("directory", str(out_dir)),
