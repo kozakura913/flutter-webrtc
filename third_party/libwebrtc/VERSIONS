@@ -1,5 +1,5 @@
 {
-  "release_tag": "m150.7871.09-p3",
+  "release_tag": "m150.7871.09-p4",
   "base_version": "m150.7871.09",
   "repositories": {
     "webrtc": {
@@ -17,7 +17,7 @@
   },
   "bundle": {
     "asset": "webrtc-bundle-linux-x64.tar.zst",
-    "url": "https://github.com/kozakura913/flutter-webrtc/releases/download/m150.7871.09-p3/webrtc-bundle-linux-x64.tar.zst",
+    "url": "https://github.com/kozakura913/flutter-webrtc/releases/download/m150.7871.09-p4/webrtc-bundle-linux-x64.tar.zst",
     "sha256": ""
   },
   "gn_args": [

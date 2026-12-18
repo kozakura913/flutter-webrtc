@@ -6,7 +6,7 @@ on:
       release_tag:
         description: Release tag to publish the bundle under
         required: true
-        default: m150.7871.09-p3
+        default: m150.7871.09-p4
       upload_release:
         description: Upload the bundle to the GitHub release
         type: boolean

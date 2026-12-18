@@ -144,18 +144,21 @@ def copy_headers(src_dir: Path, out_dir: Path, bundle: Path):
         shutil.copytree(generated_libcxx, libcxx_generated_dest,
                         dirs_exist_ok=True)
 
-    # libc++ needs the generated ABI configuration. It is normally produced in
-    # the build tree; copy it when present, otherwise write the Chromium ABI
-    # defaults used by the prebuilt archive.
-    config_site = next(
-        (path for root in (src_dir, out_dir)
-         for path in root.rglob("__config_site") if path.is_file()), None)
+    # libc++ needs the generated ABI configuration. Chromium keeps it in
+    # buildtools/third_party/libc++ and it is already copied above. Fall back
+    # to a generated copy in the build tree, then to the Chromium ABI defaults
+    # used by the prebuilt archive. Do not search the whole source tree: for
+    # example BoringSSL ships its own __config_site for its libc++ tests.
     config_dest = libcxx_generated_dest / "__config_site"
     config_dest.parent.mkdir(parents=True, exist_ok=True)
-    if config_site is not None:
-        shutil.copy2(config_site, config_dest)
-    else:
-        config_dest.write_text("""#ifndef _LIBCPP___CONFIG_SITE
+    if not config_dest.is_file():
+        config_site = next(
+            (path for path in (out_dir / "gen").rglob("__config_site")
+             if path.is_file()), None)
+        if config_site is not None:
+            shutil.copy2(config_site, config_dest)
+        else:
+            config_dest.write_text("""#ifndef _LIBCPP___CONFIG_SITE
 #define _LIBCPP___CONFIG_SITE
 
 #define _LIBCPP_ABI_NAMESPACE __Cr
