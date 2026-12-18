@@ -19,13 +19,31 @@ def run(command: list[str]) -> str:
     return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
 
 
+# Linker-generated section markers. They are not part of the wrapper API and
+# whether they end up in .dynsym depends on the linker version (ld.lld 21 no
+# longer exports them), so ignore them when comparing exports.
+LINKER_SYMBOLS = {
+    "__bss_start",
+    "_edata",
+    "_end",
+    "__init_array_start",
+    "__init_array_end",
+    "__fini_array_start",
+    "__fini_array_end",
+    "__preinit_array_start",
+    "__preinit_array_end",
+}
+
+
 def defined_symbols(library: Path) -> set[str]:
     output = run(["nm", "-D", "--defined-only", str(library)])
     symbols = set()
     for line in output.splitlines():
         parts = line.split()
         if len(parts) >= 3:
-            symbols.add(parts[-1].split("@")[0])
+            symbol = parts[-1].split("@")[0]
+            if symbol not in LINKER_SYMBOLS:
+                symbols.add(symbol)
     return symbols
 
 
