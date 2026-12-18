@@ -202,6 +202,34 @@ def make_fat_archive(source: Path, destination: Path, out_dir: Path):
         raise SystemExit(f"archive is empty: {source}")
 
 
+def expand_link_command(line: str, out_dir: Path) -> list[str]:
+    """Return the clang command with its response files expanded.
+
+    The build wraps the real link command in gcc_solink_wrapper.py and passes
+    the object list through a response file. Stage B rebuilds the link with the
+    replacement wrapper objects, so the recorded command must be the compiler
+    invocation itself with the response file contents inlined.
+    """
+    tokens = shlex.split(line)
+    if "--" not in tokens:
+        raise SystemExit("link command has no compiler after --")
+    tokens = tokens[tokens.index("--") + 1:]
+    expanded = []
+    for token in tokens:
+        if token.startswith("@"):
+            response = Path(token[1:])
+            if not response.is_absolute():
+                response = out_dir / response
+            if not response.is_file():
+                raise SystemExit(f"missing link response file: {response}")
+            expanded.extend(shlex.split(response.read_text()))
+        else:
+            expanded.append(token)
+    if not expanded:
+        raise SystemExit("link command expanded to nothing")
+    return expanded
+
+
 def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
     flags_dir = bundle / "flags"
     flags_dir.mkdir(parents=True, exist_ok=True)
@@ -220,7 +248,6 @@ def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
 
     command = record.get("command")
     if command is None:
-        import shlex
         command = " ".join(shlex.quote(part) for part in record["arguments"])
 
     compile_flags = {
@@ -244,25 +271,9 @@ def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
     if not link_lines:
         raise SystemExit("could not find the libwebrtc link command")
 
-    # The build wraps the real link command in gcc_solink_wrapper.py and passes
-    # the object list through a response file. Record the underlying clang
-    # command with the response file expanded, so stage B can rebuild it with
-    # the replacement wrapper objects.
-    tokens = shlex.split(link_lines[-1])
-    if "--" not in tokens:
-        raise SystemExit("link command has no compiler after --")
-    tokens = tokens[tokens.index("--") + 1:]
-    expanded = []
-    for token in tokens:
-        if token.startswith("@"):
-            response = Path(token[1:])
-            if not response.is_absolute():
-                response = out_dir / response
-            expanded.extend(shlex.split(response.read_text()))
-        else:
-            expanded.append(token)
+    tokens = expand_link_command(link_lines[-1], out_dir)
     (flags_dir / "link.json").write_text(
-        json.dumps({"command": shlex.join(expanded)}, indent=2) + "\n")
+        json.dumps({"command": shlex.join(tokens)}, indent=2) + "\n")
 
 
 def package_bundle(src_dir: Path, out_dir: Path, output_dir: Path,
