@@ -22,30 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk
-          docker image prune -af || true
-          df -h
-
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            binutils git ninja-build python3 rsync unzip xz-utils zstd
-
-      - name: Prepare work directory
-        run: |
-          sudo mkdir -p /mnt/libwebrtc-stage-a
-          sudo chown -R "$(id -u):$(id -g)" /mnt/libwebrtc-stage-a
-
-      - name: Cache stage A bundle
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/sardry-webrtc
-          key: libwebrtc-bundle-${{ hashFiles('third_party/libwebrtc/VERSIONS', 'third_party/libwebrtc/patches/**', 'third_party/libwebrtc/scripts/stage_a.py') }}
-
       - name: Resolve bundle paths
         id: paths
         run: |
@@ -57,40 +33,73 @@ jobs:
           echo "cache=$HOME/.cache/sardry-webrtc/$asset" >> "$GITHUB_OUTPUT"
           echo "stage_a=/mnt/libwebrtc-stage-a/_package/$asset" >> "$GITHUB_OUTPUT"
 
-      - name: Restore or build bundle
+      - name: Restore bundle from release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "${{ steps.paths.outputs.cache }}")"
+          # The Release is authoritative, so try it before paying for the
+          # slow disk cleanup, tool install, and stage A build.
+          if gh release download "${{ steps.paths.outputs.tag }}" \
+              --pattern "${{ steps.paths.outputs.asset }}" \
+              --dir "$(dirname "${{ steps.paths.outputs.cache }}")" --clobber; then
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+            echo "restored bundle from release ${{ steps.paths.outputs.tag }}"
+          else
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache stage A bundle
+        if: steps.release.outputs.restored != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sardry-webrtc
+          key: libwebrtc-bundle-${{ hashFiles('third_party/libwebrtc/VERSIONS', 'third_party/libwebrtc/patches/**', 'third_party/libwebrtc/scripts/stage_a.py') }}
+
+      - name: Free disk space
+        if: steps.release.outputs.restored != 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk
+          docker image prune -af || true
+          df -h
+
+      - name: Install build tools
+        if: steps.release.outputs.restored != 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils git ninja-build python3 rsync unzip xz-utils zstd
+
+      - name: Prepare work directory
+        if: steps.release.outputs.restored != 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /mnt/libwebrtc-stage-a
+          sudo chown -R "$(id -u):$(id -g)" /mnt/libwebrtc-stage-a
+
+      - name: Build bundle
+        if: steps.release.outputs.restored != 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euxo pipefail
+          python3 third_party/libwebrtc/scripts/stage_a.py \
+            --work-dir /mnt/libwebrtc-stage-a
+          cp "${{ steps.paths.outputs.stage_a }}" \
+            "${{ steps.paths.outputs.cache }}"
+
+      - name: Publish bundle
+        if: github.event_name != 'pull_request' && steps.release.outputs.restored != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
           tag="${{ steps.paths.outputs.tag }}"
-          asset="${{ steps.paths.outputs.asset }}"
           cache="${{ steps.paths.outputs.cache }}"
-
-          mkdir -p "$(dirname "$cache")"
-          restored_from_release=false
-          # The Release is authoritative; the actions cache is only a fallback
-          # for a missing release asset.
-          if gh release download "$tag" --pattern "$asset" \
-              --dir "$(dirname "$cache")" --clobber; then
-            echo "restored bundle from release $tag"
-            restored_from_release=true
-          elif [ -f "$cache" ]; then
-            echo "actions cache hit: $cache"
-          else
-            python3 third_party/libwebrtc/scripts/stage_a.py \
-              --work-dir /mnt/libwebrtc-stage-a
-            cp "${{ steps.paths.outputs.stage_a }}" "$cache"
-          fi
-
-          # Upload only when the asset was not restored from the Release.
-          # Pull requests cannot write to it.
-          if [ "${{ github.event_name }}" != "pull_request" ] && \
-              [ "$restored_from_release" != "true" ]; then
-            gh release view "$tag" >/dev/null 2>&1 || \
-              gh release create "$tag" --title "$tag" \
-                --notes "libwebrtc artifacts for $tag"
-            gh release upload "$tag" "$cache" --clobber
-          fi
+          gh release view "$tag" >/dev/null 2>&1 || \
+            gh release create "$tag" --title "$tag" \
+              --notes "libwebrtc artifacts for $tag"
+          gh release upload "$tag" "$cache" --clobber
 
       - name: Upload bundle
         uses: actions/upload-artifact@v4
