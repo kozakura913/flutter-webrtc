@@ -5,10 +5,11 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 /// Encoded relay loopback without OBS or sardry.
 ///
-/// PC1 sends a screen capture encoded as H.264. PC2 receives it, and its
-/// receiver feeds an [EncodedRelay]. The relay source is used as a local screen
-/// share on PC3, which sends it to PC4. No frame is decoded or re-encoded on
-/// the relay path.
+/// PC1 sends a screen capture encoded as H.264, together with the system audio
+/// encoded as Opus. PC2 receives both, and its receivers feed an [EncodedRelay]
+/// (see [EncodedRelay.create]). The relay sources are used as a local screen
+/// share on PC3, which sends them to PC4. Neither the frames nor the audio
+/// packets are decoded or re-encoded on the relay path.
 class EncodedRelayLoopbackSample extends StatefulWidget {
   static const String tag = 'encoded_relay_loopback_sample';
 
@@ -30,6 +31,7 @@ class _EncodedRelayLoopbackSampleState
   MediaStream? _captureStream;
   MediaStream? _relayStream;
   EncodedRelay? _relay;
+  RTCRtpReceiver? _pc2AudioReceiver;
   StreamSubscription<EncodedRelayEvent>? _relayEvents;
   Timer? _statsTimer;
 
@@ -103,6 +105,7 @@ class _EncodedRelayLoopbackSampleState
 
     _running = true;
     _relayCreated = false;
+    _pc2AudioReceiver = null;
     _setStatus('Creating peer connections...');
 
     try {
@@ -116,7 +119,7 @@ class _EncodedRelayLoopbackSampleState
 
       _setStatus('Capturing the screen...');
       final capture = await navigator.mediaDevices.getDisplayMedia(
-        <String, dynamic>{'video': true},
+        <String, dynamic>{'video': true, 'audio': true},
       );
       _captureStream = capture;
       final sourceTrack = capture.getVideoTracks().first;
@@ -128,6 +131,10 @@ class _EncodedRelayLoopbackSampleState
 
       await _pc1!.addTrack(sourceTrack, capture);
       await _preferH264(_pc1!, sourceTrack.id);
+      final audioTracks = capture.getAudioTracks();
+      if (audioTracks.isNotEmpty) {
+        await _pc1!.addTrack(audioTracks.first, capture);
+      }
 
       _setStatus('Connecting PC1 to PC2...');
       await _connect(_pc1!, _pc2!);
@@ -139,20 +146,30 @@ class _EncodedRelayLoopbackSampleState
   }
 
   Future<void> _onPc2Track(RTCTrackEvent event) async {
+    final receiver = event.receiver;
+    if (receiver == null) {
+      return;
+    }
+    if (event.track.kind == 'audio') {
+      _pc2AudioReceiver = receiver;
+      return;
+    }
     if (event.track.kind != 'video' || _relayCreated) {
       return;
     }
     _relayCreated = true;
 
-    final receiver = event.receiver;
-    if (receiver == null) {
-      _setStatus('PC2 did not expose an RTCRtpReceiver.');
-      return;
-    }
+    // The relay fixes its audio receiver when it is created, so give the audio
+    // track of the same offer a moment to arrive.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
 
     try {
       _setStatus('Creating the encoded relay...');
-      final relay = await EncodedRelay.create(_pc2!, receiver);
+      final relay = await EncodedRelay.create(
+        _pc2!,
+        receiver,
+        audioReceiver: _pc2AudioReceiver,
+      );
       _relay = relay;
       _relayEvents = relay.events.listen(_onRelayEvent);
 
@@ -161,12 +178,13 @@ class _EncodedRelayLoopbackSampleState
         await _refreshStats();
       });
 
-      _setStatus('Creating the relay track...');
+      _setStatus('Creating the relay tracks...');
       final relayStream = await navigator.mediaDevices.getDisplayMedia(
         <String, dynamic>{
           'video': <String, dynamic>{
             'deviceId': <String, dynamic>{'exact': relay.displaySourceId},
           },
+          'audio': true,
         },
       );
       _relayStream = relayStream;
@@ -178,6 +196,10 @@ class _EncodedRelayLoopbackSampleState
 
       await _pc3!.addTrack(relayTrack, relayStream);
       await _preferH264(_pc3!, relayTrack.id);
+      final relayAudioTracks = relayStream.getAudioTracks();
+      if (relayAudioTracks.isNotEmpty) {
+        await _pc3!.addTrack(relayAudioTracks.first, relayStream);
+      }
 
       _setStatus('Connecting the relay to PC4...');
       await _connect(_pc3!, _pc4!);
@@ -215,9 +237,10 @@ class _EncodedRelayLoopbackSampleState
     try {
       final stats = await relay.getStats();
       _setStatus(
-        'Relay: ${stats.width}x${stats.height}, '
+        'Relay: ${stats.codec} ${stats.width}x${stats.height}, '
         '${stats.frames} frames, ${stats.keyFrames} key, '
-        '${stats.dropped} dropped',
+        '${stats.dropped} dropped, ${stats.audioPackets} audio packets '
+        '(${stats.audioDropped} dropped)',
       );
     } catch (e) {
       _setStatus('getStats failed: $e');

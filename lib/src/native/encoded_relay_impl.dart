@@ -9,11 +9,15 @@ import 'rtc_peerconnection_impl.dart';
 import 'rtc_rtp_receiver_impl.dart';
 import 'utils.dart';
 
-/// Forwards an already encoded H.264 stream from an [RTCRtpReceiver] to a
-/// local video source, without decoding or re-encoding it.
+/// Forwards an already encoded H.264 or AV1 stream from an [RTCRtpReceiver] to
+/// a local video source, without decoding or re-encoding it. An optional audio
+/// receiver is relayed as-is as well: its Opus packets are carried through the
+/// local audio source and re-sent without decoding or re-encoding.
 ///
 /// The relay source can be used as a screen share source id:
-/// `getDisplayMedia({'video': {'deviceId': {'exact': relay.displaySourceId}}})`.
+/// `getDisplayMedia({'video': {'deviceId': {'exact': relay.displaySourceId}},
+/// 'audio': true})`. Audio is returned only when the relay was created with an
+/// `audioReceiver`.
 ///
 /// Linux only for the PoC. The native side requires a patched libwebrtc build
 /// (see third_party/libwebrtc).
@@ -49,12 +53,15 @@ class EncodedRelay {
 
   /// Creates a relay for [receiver].
   ///
+  /// [audioReceiver] relays an Opus track from the same peer connection.
+  ///
   /// Throws [UnsupportedError] when the native build does not include the
   /// feature.
   static Future<EncodedRelay> create(
     RTCPeerConnection pc,
-    RTCRtpReceiver receiver,
-  ) async {
+    RTCRtpReceiver receiver, {
+    RTCRtpReceiver? audioReceiver,
+  }) async {
     if (!await isSupported()) {
       throw UnsupportedError(
         'EncodedRelay is not supported by this build or platform',
@@ -75,6 +82,20 @@ class EncodedRelay {
         'receiver does not belong to the supplied peer connection',
       );
     }
+    if (audioReceiver != null) {
+      if (audioReceiver is! RTCRtpReceiverNative) {
+        throw ArgumentError.value(
+          audioReceiver,
+          'audioReceiver',
+          'must be a native receiver',
+        );
+      }
+      if (audioReceiver.peerConnectionId != pc.peerConnectionId) {
+        throw ArgumentError(
+          'audioReceiver does not belong to the supplied peer connection',
+        );
+      }
+    }
 
     try {
       final response = await WebRTC.invokeMethod(
@@ -82,6 +103,8 @@ class EncodedRelay {
         <String, dynamic>{
           'peerConnectionId': pc.peerConnectionId,
           'receiverId': receiver.receiverId,
+          if (audioReceiver != null)
+            'audioReceiverId': audioReceiver.receiverId,
         },
       );
       final relayId = response['relayId'];
@@ -117,6 +140,9 @@ class EncodedRelay {
         dropped: _asInt(response['dropped']),
         width: _asInt(response['width']),
         height: _asInt(response['height']),
+        codec: _asString(response['codec']),
+        audioPackets: _asInt(response['audioPackets']),
+        audioDropped: _asInt(response['audioDropped']),
       );
     } on PlatformException catch (e) {
       throw 'Unable to EncodedRelay::getStats: ${e.message}';
@@ -174,7 +200,7 @@ class EncodedRelay {
     final Map<dynamic, dynamic> map = event;
     switch (map['event']) {
       case 'firstKeyFrame':
-        _events.add(const EncodedRelayFirstKeyFrame());
+        _events.add(EncodedRelayFirstKeyFrame(codec: _asString(map['codec'])));
         break;
       case 'resolutionChanged':
         _events.add(
@@ -188,6 +214,13 @@ class EncodedRelay {
         _events.add(const EncodedRelayEnded());
         break;
     }
+  }
+
+  static String _asString(dynamic value) {
+    if (value is String) {
+      return value;
+    }
+    return '';
   }
 
   static int _asInt(dynamic value) {

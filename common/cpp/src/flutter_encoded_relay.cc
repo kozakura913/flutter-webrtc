@@ -3,15 +3,24 @@
 #include "task_runner.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
+#include "rtc_audio_source.h"
+#include "rtc_audio_track.h"
 #include "rtc_media_track.h"
+#include "rtc_passthrough_audio.h"
 #include "rtc_rtp_parameters.h"
 #include "rtc_rtp_receiver.h"
 #include "rtc_video_frame.h"
@@ -39,6 +48,17 @@ std::string Lowercase(std::string value) {
   return value;
 }
 
+bool WantsAudio(const EncodableMap& constraints) {
+  auto audio_it = constraints.find(EncodableValue("audio"));
+  if (audio_it == constraints.end()) {
+    return false;
+  }
+  if (TypeIs<bool>(audio_it->second)) {
+    return GetValue<bool>(audio_it->second);
+  }
+  return TypeIs<EncodableMap>(audio_it->second);
+}
+
 }  // namespace
 
 #if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
@@ -49,50 +69,408 @@ struct RelayStats {
   int64_t frames = 0;
   int64_t key_frames = 0;
   int64_t dropped = 0;
+  int64_t audio_packets = 0;
+  int64_t audio_dropped = 0;
+  int width = 0;
+  int height = 0;
+  std::string codec;
+};
+
+// --- AV1 bitstream helpers -------------------------------------------------
+
+// Reads bits from the MSB of the first byte, as AV1 does.
+class BitReader {
+ public:
+  BitReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+
+  bool ReadBits(int bits, uint32_t* out) {
+    uint32_t value = 0;
+    for (int i = 0; i < bits; ++i) {
+      if (bit_ >= size_ * 8) {
+        return false;
+      }
+      const uint8_t byte = data_[bit_ >> 3];
+      value = (value << 1) | ((byte >> (7 - (bit_ & 7))) & 1);
+      ++bit_;
+    }
+    *out = value;
+    return true;
+  }
+
+  bool ReadBit(bool* out) {
+    uint32_t value = 0;
+    if (!ReadBits(1, &value)) {
+      return false;
+    }
+    *out = value != 0;
+    return true;
+  }
+
+  bool ReadUvlc(uint32_t* out) {
+    int leading_zeros = 0;
+    bool bit = false;
+    while (true) {
+      if (!ReadBit(&bit)) {
+        return false;
+      }
+      if (bit) {
+        break;
+      }
+      if (++leading_zeros >= 32) {
+        // The specification treats 32 leading zeros as the maximum value.
+        *out = 0xFFFFFFFFu;
+        return true;
+      }
+    }
+    uint32_t rest = 0;
+    if (leading_zeros > 0 && !ReadBits(leading_zeros, &rest)) {
+      return false;
+    }
+    *out = ((1u << leading_zeros) - 1) + rest;
+    return true;
+  }
+
+ private:
+  const uint8_t* data_;
+  size_t size_;
+  size_t bit_ = 0;
+};
+
+bool ReadLeb128(const uint8_t* data,
+                size_t size,
+                size_t* offset,
+                size_t* value) {
+  uint64_t result = 0;
+  int shift = 0;
+  while (true) {
+    if (*offset >= size || shift > 56) {
+      return false;
+    }
+    const uint8_t byte = data[(*offset)++];
+    result |= static_cast<uint64_t>(byte & 0x7F) << shift;
+    if ((byte & 0x80) == 0) {
+      break;
+    }
+    shift += 7;
+  }
+  *value = static_cast<size_t>(result);
+  return true;
+}
+
+// Splits the OBU stream into OBU payloads. `data` is the output of WebRTC's AV1
+// depacketizer, so every OBU carries an obu_size field.
+bool ReadAv1Obu(const uint8_t* data,
+                size_t size,
+                size_t* offset,
+                int* obu_type,
+                const uint8_t** payload,
+                size_t* payload_size) {
+  if (*offset >= size) {
+    return false;
+  }
+  const uint8_t header = data[*offset];
+  if ((header & 0x80) != 0) {
+    return false;  // obu_forbidden_bit
+  }
+  *obu_type = (header >> 3) & 0x0F;
+  const bool has_extension = (header & 0x04) != 0;
+  const bool has_size = (header & 0x02) != 0;
+  size_t header_size = 1 + (has_extension ? 1 : 0);
+  *offset += header_size;
+  if (*offset > size) {
+    return false;
+  }
+  if (has_size) {
+    if (!ReadLeb128(data, size, offset, payload_size)) {
+      return false;
+    }
+  } else {
+    *payload_size = size - *offset;
+  }
+  if (*payload_size > size - *offset) {
+    return false;
+  }
+  *payload = data + *offset;
+  *offset += *payload_size;
+  return true;
+}
+
+bool ParseAv1SequenceHeader(const uint8_t* data,
+                            size_t size,
+                            int* width,
+                            int* height) {
+  BitReader reader(data, size);
+  uint32_t profile = 0;
+  bool still_picture = false;
+  bool reduced_still_picture_header = false;
+  if (!reader.ReadBits(3, &profile) || !reader.ReadBit(&still_picture) ||
+      !reader.ReadBit(&reduced_still_picture_header)) {
+    return false;
+  }
+
+  bool decoder_model_info_present = false;
+  int buffer_delay_length = 0;
+  bool initial_display_delay_present = false;
+  int operating_points = 1;
+  if (!reduced_still_picture_header) {
+    bool timing_info_present = false;
+    if (!reader.ReadBit(&timing_info_present)) {
+      return false;
+    }
+    if (timing_info_present) {
+      uint32_t value = 0;
+      if (!reader.ReadBits(32, &value) || !reader.ReadBits(32, &value)) {
+        return false;
+      }
+      bool equal_picture_interval = false;
+      if (!reader.ReadBit(&equal_picture_interval)) {
+        return false;
+      }
+      if (equal_picture_interval && !reader.ReadUvlc(&value)) {
+        return false;
+      }
+      bool decoder_model_info_present_flag = false;
+      if (!reader.ReadBit(&decoder_model_info_present_flag)) {
+        return false;
+      }
+      decoder_model_info_present = decoder_model_info_present_flag;
+      if (decoder_model_info_present) {
+        uint32_t length_minus_1 = 0;
+        uint32_t value32 = 0;
+        if (!reader.ReadBits(5, &length_minus_1)) {
+          return false;
+        }
+        buffer_delay_length = static_cast<int>(length_minus_1) + 1;
+        if (!reader.ReadBits(32, &value32)) {
+          return false;
+        }
+        if (!reader.ReadBits(5, &length_minus_1) ||
+            !reader.ReadBits(5, &length_minus_1)) {
+          return false;
+        }
+      }
+    }
+    if (!reader.ReadBit(&initial_display_delay_present)) {
+      return false;
+    }
+    uint32_t operating_points_minus_1 = 0;
+    if (!reader.ReadBits(5, &operating_points_minus_1)) {
+      return false;
+    }
+    operating_points = static_cast<int>(operating_points_minus_1) + 1;
+    for (int i = 0; i < operating_points; ++i) {
+      uint32_t value = 0;
+      if (!reader.ReadBits(12, &value) || !reader.ReadBits(5, &value)) {
+        return false;
+      }
+      if (value > 7) {
+        bool tier = false;
+        if (!reader.ReadBit(&tier)) {
+          return false;
+        }
+      }
+      if (decoder_model_info_present) {
+        bool decoder_model_present = false;
+        if (!reader.ReadBit(&decoder_model_present)) {
+          return false;
+        }
+        if (decoder_model_present) {
+          if (buffer_delay_length <= 0) {
+            return false;
+          }
+          uint32_t value32 = 0;
+          if (!reader.ReadBits(buffer_delay_length, &value32) ||
+              !reader.ReadBits(buffer_delay_length, &value32)) {
+            return false;
+          }
+          bool low_delay_mode = false;
+          if (!reader.ReadBit(&low_delay_mode)) {
+            return false;
+          }
+        }
+      }
+      if (initial_display_delay_present) {
+        bool initial_display_delay_present_for_this_op = false;
+        if (!reader.ReadBit(&initial_display_delay_present_for_this_op)) {
+          return false;
+        }
+        if (initial_display_delay_present_for_this_op) {
+          uint32_t delay = 0;
+          if (!reader.ReadBits(4, &delay)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
+  uint32_t width_bits_minus_1 = 0;
+  uint32_t height_bits_minus_1 = 0;
+  uint32_t max_width_minus_1 = 0;
+  uint32_t max_height_minus_1 = 0;
+  if (!reader.ReadBits(4, &width_bits_minus_1) ||
+      !reader.ReadBits(4, &height_bits_minus_1) ||
+      !reader.ReadBits(static_cast<int>(width_bits_minus_1) + 1,
+                       &max_width_minus_1) ||
+      !reader.ReadBits(static_cast<int>(height_bits_minus_1) + 1,
+                       &max_height_minus_1)) {
+    return false;
+  }
+  *width = static_cast<int>(max_width_minus_1) + 1;
+  *height = static_cast<int>(max_height_minus_1) + 1;
+  return *width > 0 && *height > 0;
+}
+
+struct Av1FrameInfo {
+  bool key_frame = false;
   int width = 0;
   int height = 0;
 };
 
-// State shared by the receiver callback and the platform-thread API. The
-// callback can run on the network thread, so every field is guarded by the
-// mutex. Stop() detaches the source before the relay is freed; a callback that
-// already copied the source reference is harmless because it checks `stopped_`
-// again before pushing the frame.
+// Finds the first frame header in the OBU stream and reports whether it starts
+// a key frame, and reads the resolution from a sequence header when the frame
+// carries one. `width` and `height` are left at 0 when no sequence header is
+// present.
+bool InspectAv1Frame(const uint8_t* data, size_t size, Av1FrameInfo* info) {
+  bool saw_frame_header = false;
+  size_t offset = 0;
+  while (offset < size) {
+    int obu_type = 0;
+    const uint8_t* payload = nullptr;
+    size_t payload_size = 0;
+    if (!ReadAv1Obu(data, size, &offset, &obu_type, &payload, &payload_size)) {
+      return false;
+    }
+    if (obu_type == 1) {  // OBU_SEQUENCE_HEADER
+      int width = 0;
+      int height = 0;
+      if (ParseAv1SequenceHeader(payload, payload_size, &width, &height)) {
+        info->width = width;
+        info->height = height;
+      }
+      continue;
+    }
+    if (saw_frame_header || (obu_type != 3 && obu_type != 6)) {
+      // OBU_FRAME_HEADER or OBU_FRAME starts a coded frame.
+      continue;
+    }
+    BitReader reader(payload, payload_size);
+    bool show_existing_frame = false;
+    uint32_t frame_type = 0xFF;
+    if (!reader.ReadBit(&show_existing_frame)) {
+      return false;
+    }
+    if (show_existing_frame) {
+      info->key_frame = false;
+      return true;
+    }
+    if (!reader.ReadBits(2, &frame_type)) {
+      return false;
+    }
+    // frame_type 0 is KEY_FRAME.
+    info->key_frame = frame_type == 0;
+    saw_frame_header = true;
+  }
+  return saw_frame_header;
+}
+
+// --- Opus helpers ----------------------------------------------------------
+
+// Samples of one Opus frame at 48 kHz, derived from the TOC configuration.
+// Returns 0 for an unknown configuration.
+int OpusFrameSamples(uint8_t config) {
+  static constexpr int kSilk[4] = {480, 960, 1920, 2880};   // 10/20/40/60 ms
+  static constexpr int kHybrid[2] = {480, 960};             // 10/20 ms
+  static constexpr int kCelt[4] = {120, 240, 480, 960};     // 2.5/5/10/20 ms
+  if (config < 12) {
+    return kSilk[config & 3];
+  }
+  if (config < 16) {
+    return kHybrid[config & 1];
+  }
+  return kCelt[config & 3];
+}
+
+// Duration of an Opus packet at 48 kHz, or 0 when it cannot be parsed.
+int OpusPacketSamples(const uint8_t* data, size_t size) {
+  if (data == nullptr || size == 0) {
+    return 0;
+  }
+  const uint8_t toc = data[0];
+  const int frame_samples = OpusFrameSamples(toc >> 3);
+  if (frame_samples == 0) {
+    return 0;
+  }
+  const uint8_t code = toc & 0x03;
+  int frames = 1;
+  if (code == 1 || code == 2) {
+    frames = 2;
+  } else if (code == 3) {
+    if (size < 2) {
+      return 0;
+    }
+    frames = data[1] & 0x3F;
+    if (frames <= 0) {
+      return 0;
+    }
+  }
+  return frame_samples * frames;
+}
+
+// State shared by the receiver callbacks and the platform-thread API. The
+// callbacks can run on the network thread, so every field is guarded by the
+// mutex. Stop() detaches the sources before the relay is freed; a callback that
+// already copied a source reference is harmless because it checks `stopped_`
+// again before pushing a frame.
 class RelaySink {
  public:
   RelaySink(const std::string& relay_id,
-            scoped_refptr<RTCVideoSource> source,
+            scoped_refptr<RTCVideoSource> video_source,
+            scoped_refptr<RTCAudioSource> audio_source,
             std::shared_ptr<EventChannelProxy> event_channel,
-            TaskRunner* task_runner,
-            bool is_h264)
+            TaskRunner* task_runner)
       : relay_id_(relay_id),
-        source_(std::move(source)),
+        video_source_(std::move(video_source)),
+        audio_source_(std::move(audio_source)),
         event_channel_(std::move(event_channel)),
-        task_runner_(task_runner),
-        is_h264_(is_h264) {}
+        task_runner_(task_runner) {
+    if (audio_source_.get()) {
+      audio_thread_ = std::thread([this]() { AudioLoop(); });
+    }
+  }
 
-  void OnEncodedFrame(const uint8_t* data,
-                      size_t size,
-                      bool is_key_frame,
-                      int width,
-                      int height,
-                      uint32_t rtp_timestamp_us,
-                      int64_t h264_profile_level_id) {
-    (void)rtp_timestamp_us;
-    (void)h264_profile_level_id;
+  ~RelaySink() {
+    Stop(false);
+    if (audio_thread_.joinable()) {
+      audio_thread_.join();
+    }
+  }
+
+  void OnEncodedVideoFrame(const uint8_t* data,
+                           size_t size,
+                           RTCEncodedVideoCodec codec,
+                           bool is_key_frame,
+                           int width,
+                           int height,
+                           uint32_t rtp_timestamp) {
+    (void)rtp_timestamp;
 
     scoped_refptr<RTCVideoSource> source;
+    int known_width = 0;
+    int known_height = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (stopped_) {
         return;
       }
-      if (!is_h264_) {
+      if (codec != RTCEncodedVideoCodec::kH264 &&
+          codec != RTCEncodedVideoCodec::kAV1) {
         ++stats_.dropped;
-        if (!logged_non_h264_) {
-          logged_non_h264_ = true;
+        if (!logged_unsupported_codec_) {
+          logged_unsupported_codec_ = true;
           std::cerr << "[encoded relay " << relay_id_
-                    << "] dropping non-H.264 frames" << std::endl;
+                    << "] dropping frames with an unsupported codec"
+                    << std::endl;
         }
         return;
       }
@@ -106,11 +484,38 @@ class RelaySink {
         ++stats_.dropped;
         return;
       }
-      source = source_;
+      source = video_source_;
+      known_width = stats_.width;
+      known_height = stats_.height;
+    }
+
+    if (codec == RTCEncodedVideoCodec::kAV1) {
+      Av1FrameInfo info;
+      if (InspectAv1Frame(data, size, &info)) {
+        // The AV1 depacketizer derives the key frame flag from the aggregation
+        // header only, so trust the bitstream when it says key frame.
+        is_key_frame = is_key_frame || info.key_frame;
+        if (info.width > 0 && info.height > 0) {
+          width = info.width;
+          height = info.height;
+        }
+      } else if (is_key_frame) {
+        // A key frame without a readable sequence header cannot be relayed:
+        // the passthrough encoder needs a resolution.
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++stats_.dropped;
+        return;
+      }
+      if (width <= 0 || height <= 0) {
+        // The sequence header travels with the key frame, so the resolution of
+        // the stream is known once one has been relayed.
+        width = known_width;
+        height = known_height;
+      }
     }
 
     scoped_refptr<RTCVideoFrame> frame = RTCVideoFrame::CreateEncoded(
-        data, size, width, height, is_key_frame,
+        data, size, codec, width, height, is_key_frame,
         RTCVideoFrame::kVideoRotation_0);
     if (!frame.get()) {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -122,6 +527,7 @@ class RelaySink {
     const int frame_height = frame->height();
     bool send_first_key_frame = false;
     bool send_resolution = false;
+    std::string codec_name;
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -141,6 +547,10 @@ class RelaySink {
       }
       ++stats_.frames;
 
+      codec_name =
+          codec == RTCEncodedVideoCodec::kAV1 ? "av1" : "h264";
+      stats_.codec = codec_name;
+
       if (frame_width > 0 && frame_height > 0 &&
           (frame_width != stats_.width || frame_height != stats_.height)) {
         stats_.width = frame_width;
@@ -150,7 +560,10 @@ class RelaySink {
     }
 
     if (send_first_key_frame) {
-      PostEvent("firstKeyFrame");
+      EncodableMap event;
+      event[EncodableValue("event")] = EncodableValue("firstKeyFrame");
+      event[EncodableValue("codec")] = EncodableValue(codec_name);
+      PostEvent(EncodableValue(event));
     }
     if (send_resolution) {
       EncodableMap event;
@@ -167,6 +580,76 @@ class RelaySink {
     }
   }
 
+  void OnEncodedAudioFrame(const uint8_t* data,
+                           size_t size,
+                           const char* mime_type) {
+    if (audio_source_.get() == nullptr) {
+      return;
+    }
+
+    const std::string mime = mime_type != nullptr ? Lowercase(mime_type) : "";
+    const int duration_samples = OpusPacketSamples(data, size);
+    if (mime != "audio/opus" || duration_samples <= 0) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++stats_.audio_dropped;
+      return;
+    }
+
+    const size_t units = static_cast<size_t>(duration_samples) /
+                         passthrough_audio::kCarrierSamplesPer10Ms;
+    const size_t chunks = passthrough_audio::CarrierTotalFor(size);
+    if (units == 0 || units > 6 || chunks == 0 || chunks > units) {
+      // The packet does not fit the carrier: 10 ms units have to match the
+      // packet duration, and a unit holds at most kMaxPayloadSize bytes.
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++stats_.audio_dropped;
+      if (!logged_large_audio_packet_) {
+        logged_large_audio_packet_ = true;
+        std::cerr << "[encoded relay " << relay_id_ << "] dropping a "
+                  << size << " byte Opus packet with " << duration_samples
+                  << " samples; it does not fit the audio carrier"
+                  << std::endl;
+      }
+      return;
+    }
+
+    std::deque<std::vector<int16_t>> carriers;
+    const uint8_t sequence = audio_sequence_++;
+    for (size_t unit_index = 0; unit_index < units; ++unit_index) {
+      std::vector<int16_t> unit(passthrough_audio::kCarrierSamplesPer10Ms, 0);
+      if (unit_index < chunks) {
+        const size_t offset = unit_index * passthrough_audio::kMaxPayloadSize;
+        const size_t length =
+            std::min(passthrough_audio::kMaxPayloadSize, size - offset);
+        passthrough_audio::WriteCarrier(
+            reinterpret_cast<uint8_t*>(unit.data()),
+            passthrough_audio::kCarrierBytesPer10Ms, sequence,
+            static_cast<uint8_t>(unit_index), static_cast<uint8_t>(chunks),
+            data + offset, length);
+      }
+      carriers.push_back(std::move(unit));
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopped_) {
+      return;
+    }
+    ++stats_.audio_packets;
+    constexpr size_t kMaxQueuedUnits = 100;  // one second of audio
+    while (audio_units_.size() + carriers.size() > kMaxQueuedUnits &&
+           !audio_units_.empty()) {
+      audio_units_.pop_front();
+      ++stats_.audio_dropped;
+    }
+    if (audio_units_.size() + carriers.size() > kMaxQueuedUnits) {
+      ++stats_.audio_dropped;
+      return;
+    }
+    for (std::vector<int16_t>& unit : carriers) {
+      audio_units_.push_back(std::move(unit));
+    }
+  }
+
   void Stop(bool notify) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -174,11 +657,19 @@ class RelaySink {
         return;
       }
       stopped_ = true;
-      source_ = nullptr;
+      video_source_ = nullptr;
+      audio_source_ = nullptr;
+      audio_units_.clear();
     }
+    audio_cv_.notify_all();
 
     if (notify) {
       PostEvent("ended");
+    }
+
+    if (audio_thread_.joinable() &&
+        audio_thread_.get_id() != std::this_thread::get_id()) {
+      audio_thread_.join();
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -192,6 +683,46 @@ class RelaySink {
   }
 
  private:
+  void AudioLoop() {
+    using Clock = std::chrono::steady_clock;
+    auto next = Clock::now();
+    while (true) {
+      std::vector<int16_t> unit;
+      scoped_refptr<RTCAudioSource> source;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (stopped_) {
+          return;
+        }
+        if (!audio_units_.empty()) {
+          unit = std::move(audio_units_.front());
+          audio_units_.pop_front();
+        }
+        source = audio_source_;
+      }
+
+      if (!unit.empty() && source.get()) {
+        source->CaptureFrame(
+            unit.data(), 16,
+            static_cast<int>(passthrough_audio::kCarrierSampleRateHz), 1,
+            passthrough_audio::kCarrierSamplesPer10Ms);
+      }
+      // Push at most one carrier per 10 ms. When nothing arrived the send
+      // stream keeps its timestamps, so the next packet resumes where the
+      // relay stopped instead of compressing the timeline.
+      next += std::chrono::milliseconds(10);
+      const auto now = Clock::now();
+      if (now > next + std::chrono::milliseconds(200)) {
+        next = now;
+      }
+      std::unique_lock<std::mutex> lock(mutex_);
+      audio_cv_.wait_until(lock, next, [this]() { return stopped_; });
+      if (stopped_) {
+        return;
+      }
+    }
+  }
+
   void PostEvent(const char* name) {
     EncodableMap event;
     event[EncodableValue("event")] = EncodableValue(name);
@@ -210,7 +741,7 @@ class RelaySink {
       return;
     }
 
-    // The callback usually runs on the network thread. Post to the platform
+    // The callbacks usually run on the network thread. Post to the platform
     // thread explicitly instead of touching the event sink from there.
     if (task_runner) {
       task_runner->EnqueueTask([channel, event]() { channel->Success(event); });
@@ -220,19 +751,26 @@ class RelaySink {
   }
 
   const std::string relay_id_;
-  scoped_refptr<RTCVideoSource> source_;
+  scoped_refptr<RTCVideoSource> video_source_;
+  scoped_refptr<RTCAudioSource> audio_source_;
   std::shared_ptr<EventChannelProxy> event_channel_;
   TaskRunner* task_runner_;
-  const bool is_h264_;
 
   std::mutex mutex_;
+  std::condition_variable audio_cv_;
+  std::thread audio_thread_;
+  std::deque<std::vector<int16_t>> audio_units_;
+  uint8_t audio_sequence_ = 0;
+
   bool stopped_ = false;
   bool seen_key_frame_ = false;
-  bool logged_non_h264_ = false;
+  bool logged_unsupported_codec_ = false;
+  bool logged_large_audio_packet_ = false;
   RelayStats stats_;
 };
 
 class EncodedRelayFrameObserver : public RTCEncodedVideoFrameObserver,
+                                  public RTCEncodedAudioFrameObserver,
                                   public RefCountInterface {
  public:
   explicit EncodedRelayFrameObserver(std::shared_ptr<RelaySink> sink)
@@ -240,13 +778,21 @@ class EncodedRelayFrameObserver : public RTCEncodedVideoFrameObserver,
 
   void OnEncodedVideoFrame(const uint8_t* data,
                            size_t size,
+                           RTCEncodedVideoCodec codec,
                            bool is_key_frame,
                            int width,
                            int height,
-                           uint32_t rtp_timestamp_us,
-                           int64_t h264_profile_level_id) override {
-    sink_->OnEncodedFrame(data, size, is_key_frame, width, height,
-                          rtp_timestamp_us, h264_profile_level_id);
+                           uint32_t rtp_timestamp) override {
+    sink_->OnEncodedVideoFrame(data, size, codec, is_key_frame, width, height,
+                               rtp_timestamp);
+  }
+
+  void OnEncodedAudioFrame(const uint8_t* data,
+                           size_t size,
+                           const char* mime_type,
+                           uint32_t rtp_timestamp) override {
+    (void)rtp_timestamp;
+    sink_->OnEncodedAudioFrame(data, size, mime_type);
   }
 
  private:
@@ -259,10 +805,13 @@ struct FlutterEncodedRelay::RelayState {
   std::string id;
   std::string peer_connection_id;
   scoped_refptr<RTCRtpReceiver> receiver;
+  scoped_refptr<RTCRtpReceiver> audio_receiver;
   scoped_refptr<RTCVideoSource> source;
+  scoped_refptr<RTCAudioSource> audio_source;
   scoped_refptr<EncodedRelayFrameObserver> observer;
   std::shared_ptr<RelaySink> sink;
   std::vector<scoped_refptr<RTCVideoTrack>> tracks;
+  std::vector<scoped_refptr<RTCAudioTrack>> audio_tracks;
 };
 
 #else
@@ -333,6 +882,7 @@ void FlutterEncodedRelay::CreateEncodedRelay(
   const std::string peer_connection_id =
       findString(params, "peerConnectionId");
   const std::string receiver_id = findString(params, "receiverId");
+  const std::string audio_receiver_id = findString(params, "audioReceiverId");
   if (peer_connection_id.empty() || receiver_id.empty()) {
     result->Error("createEncodedRelayFailed",
                   "peerConnectionId and receiverId are required");
@@ -356,21 +906,18 @@ void FlutterEncodedRelay::CreateEncodedRelay(
     return;
   }
 
-  bool is_h264 = false;
-  scoped_refptr<RTCRtpParameters> parameters = receiver->parameters();
-  if (parameters.get()) {
-    for (scoped_refptr<RTCRtpCodecParameters> codec :
-         parameters->codecs().std_vector()) {
-      if (Lowercase(codec->name().std_string()) == "h264") {
-        is_h264 = true;
-        break;
-      }
+  scoped_refptr<RTCRtpReceiver> audio_receiver;
+  if (!audio_receiver_id.empty()) {
+    audio_receiver = base_->GetRtpReceiverById(pc, audio_receiver_id);
+    if (!audio_receiver.get()) {
+      result->Error("createEncodedRelayFailed", "audio receiver is null");
+      return;
     }
-  }
-  if (!is_h264) {
-    result->Error("createEncodedRelayFailed",
-                  "receiver codec is not H.264");
-    return;
+    if (audio_receiver->media_type() != RTCMediaType::AUDIO) {
+      result->Error("createEncodedRelayFailed",
+                    "audio receiver is not audio");
+      return;
+    }
   }
 
   const std::string relay_id = base_->GenerateUUID();
@@ -392,8 +939,20 @@ void FlutterEncodedRelay::CreateEncodedRelay(
     return;
   }
 
+  scoped_refptr<RTCAudioSource> audio_source;
+  if (audio_receiver.get()) {
+    audio_source = base_->factory_->CreateAudioSource(
+        std::string("encoded_relay_audio_") + relay_id,
+        RTCAudioSource::SourceType::kCustom);
+    if (!audio_source.get()) {
+      result->Error("createEncodedRelayFailed",
+                    "failed to create the relay audio source");
+      return;
+    }
+  }
+
   std::shared_ptr<RelaySink> sink = std::make_shared<RelaySink>(
-      relay_id, source, event_channel, base_->task_runner_, is_h264);
+      relay_id, source, audio_source, event_channel, base_->task_runner_);
   scoped_refptr<EncodedRelayFrameObserver> observer(
       new RefCountedObject<EncodedRelayFrameObserver>(sink));
 
@@ -401,11 +960,16 @@ void FlutterEncodedRelay::CreateEncodedRelay(
   state->id = relay_id;
   state->peer_connection_id = peer_connection_id;
   state->receiver = receiver;
+  state->audio_receiver = audio_receiver;
   state->source = source;
+  state->audio_source = audio_source;
   state->observer = observer;
   state->sink = sink;
 
   receiver->SetEncodedVideoFrameObserver(observer.get());
+  if (audio_receiver.get()) {
+    audio_receiver->SetEncodedAudioFrameObserver(observer.get());
+  }
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -449,6 +1013,11 @@ void FlutterEncodedRelay::GetStats(
       EncodableValue(static_cast<int32_t>(stats.width));
   response[EncodableValue("height")] =
       EncodableValue(static_cast<int32_t>(stats.height));
+  response[EncodableValue("codec")] = EncodableValue(stats.codec);
+  response[EncodableValue("audioPackets")] =
+      EncodableValue(stats.audio_packets);
+  response[EncodableValue("audioDropped")] =
+      EncodableValue(stats.audio_dropped);
   result->Success(EncodableValue(response));
 #else
   (void)params;
@@ -514,10 +1083,7 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
   // The relay forwards the sender's encoded stream unchanged, so these
   // constraints cannot be honoured.
   const EncodableMap video = findMap(constraints, "video");
-  if (constraints.find(EncodableValue("audio")) != constraints.end()) {
-    std::cerr << "[encoded relay " << relay_id
-              << "] ignoring audio; the PoC relays video only" << std::endl;
-  }
+  const bool wants_audio = WantsAudio(constraints);
   if (video.find(EncodableValue("cursor")) != video.end()) {
     std::cerr << "[encoded relay " << relay_id
               << "] ignoring cursor; the relay is a passthrough" << std::endl;
@@ -531,6 +1097,7 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
   }
 
   scoped_refptr<RTCVideoSource> source;
+  scoped_refptr<RTCAudioSource> audio_source;
   std::shared_ptr<RelayState> state;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -538,11 +1105,17 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
     if (it != relays_.end()) {
       state = it->second;
       source = state->source;
+      audio_source = state->audio_source;
     }
   }
   if (!state || !source.get()) {
     result->Error("GetDisplayMediaFailed", "relay not found");
     return;
+  }
+  if (wants_audio && !audio_source.get()) {
+    std::cerr << "[encoded relay " << relay_id
+              << "] the relay has no audio receiver; returning video only"
+              << std::endl;
   }
 
   const std::string stream_id = base_->GenerateUUID();
@@ -556,6 +1129,16 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
     return;
   }
 
+  scoped_refptr<RTCAudioTrack> audio_track;
+  if (wants_audio && audio_source.get()) {
+    audio_track = base_->factory_->CreateAudioTrack(
+        audio_source, base_->GenerateUUID().c_str());
+    if (!audio_track.get()) {
+      std::cerr << "[encoded relay " << relay_id
+                << "] failed to create the relay audio track" << std::endl;
+    }
+  }
+
   {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = relays_.find(relay_id);
@@ -564,25 +1147,45 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
       return;
     }
     it->second->tracks.push_back(track);
+    if (audio_track.get()) {
+      it->second->audio_tracks.push_back(audio_track);
+    }
   }
 
   stream->AddTrack(track);
   base_->local_tracks_[track->id().std_string()] = track;
-  base_->local_streams_[stream_id] = stream;
 
   EncodableMap info;
   info[EncodableValue("id")] = EncodableValue(track->id().std_string());
   info[EncodableValue("label")] = EncodableValue(track->id().std_string());
   info[EncodableValue("kind")] = EncodableValue(track->kind().std_string());
   info[EncodableValue("enabled")] = EncodableValue(track->enabled());
+  EncodableMap audio_info;
+  if (audio_track.get()) {
+    stream->AddTrack(audio_track);
+    base_->local_tracks_[audio_track->id().std_string()] = audio_track;
+    audio_info[EncodableValue("id")] =
+        EncodableValue(audio_track->id().std_string());
+    audio_info[EncodableValue("label")] =
+        EncodableValue(audio_track->id().std_string());
+    audio_info[EncodableValue("kind")] =
+        EncodableValue(audio_track->kind().std_string());
+    audio_info[EncodableValue("enabled")] =
+        EncodableValue(audio_track->enabled());
+  }
 
   EncodableList video_tracks;
   video_tracks.push_back(EncodableValue(info));
+  EncodableList audio_tracks;
+  if (!audio_info.empty()) {
+    audio_tracks.push_back(EncodableValue(audio_info));
+  }
 
   EncodableMap response;
   response[EncodableValue("streamId")] = EncodableValue(stream_id);
-  response[EncodableValue("audioTracks")] = EncodableValue(EncodableList());
+  response[EncodableValue("audioTracks")] = EncodableValue(audio_tracks);
   response[EncodableValue("videoTracks")] = EncodableValue(video_tracks);
+  base_->local_streams_[stream_id] = stream;
   result->Success(EncodableValue(response));
 #else
   (void)source_id;
@@ -631,6 +1234,9 @@ void FlutterEncodedRelay::DisposeRelay(const std::string& relay_id,
   if (state->receiver.get()) {
     state->receiver->SetEncodedVideoFrameObserver(nullptr);
   }
+  if (state->audio_receiver.get()) {
+    state->audio_receiver->SetEncodedAudioFrameObserver(nullptr);
+  }
   if (state->sink) {
     state->sink->Stop(notify);
   }
@@ -648,12 +1254,27 @@ void FlutterEncodedRelay::DisposeRelay(const std::string& relay_id,
           EncodableValue(track->id().std_string());
       base_->event_channel()->Success(EncodableValue(event));
     }
+    for (const scoped_refptr<RTCAudioTrack>& track : state->audio_tracks) {
+      if (!track.get()) {
+        continue;
+      }
+      track->set_enabled(false);
+      EncodableMap event;
+      event[EncodableValue("event")] =
+          EncodableValue("onDesktopCaptureEnded");
+      event[EncodableValue("trackId")] =
+          EncodableValue(track->id().std_string());
+      base_->event_channel()->Success(EncodableValue(event));
+    }
   }
 
   state->tracks.clear();
+  state->audio_tracks.clear();
   state->observer = nullptr;
   state->source = nullptr;
+  state->audio_source = nullptr;
   state->receiver = nullptr;
+  state->audio_receiver = nullptr;
 #else
   (void)relay_id;
   (void)notify;

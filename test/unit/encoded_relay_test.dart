@@ -37,6 +37,9 @@ void main() {
     'dropped': 2,
     'width': 1920,
     'height': 1080,
+    'codec': 'av1',
+    'audioPackets': 7,
+    'audioDropped': 3,
   };
 
   setUp(() {
@@ -93,11 +96,14 @@ void main() {
   RTCPeerConnectionNative newPeerConnection() =>
       RTCPeerConnectionNative(_peerConnectionId, <String, dynamic>{});
 
-  RTCRtpReceiverNative newReceiver() {
+  RTCRtpReceiverNative newReceiver({
+    String kind = 'video',
+    String id = _receiverId,
+  }) {
     final track = MediaStreamTrackNative(
       'track',
-      'video',
-      'video',
+      kind,
+      kind,
       true,
       _peerConnectionId,
     );
@@ -110,7 +116,7 @@ void main() {
       'degradationPreference': 'balanced',
     });
     return RTCRtpReceiverNative(
-      _receiverId,
+      id,
       track,
       parameters,
       _peerConnectionId,
@@ -147,6 +153,50 @@ void main() {
       'receiverId': _receiverId,
     });
     expect(calls, contains('relayEvent:listen'));
+  });
+
+  test('create passes the audio receiver id when one is supplied', () async {
+    final relay = await EncodedRelay.create(
+      newPeerConnection(),
+      newReceiver(),
+      audioReceiver: newReceiver(kind: 'audio', id: 'audio-receiver-test'),
+    );
+
+    expect(relay.id, _relayId);
+    expect(createArguments, <String, dynamic>{
+      'peerConnectionId': _peerConnectionId,
+      'receiverId': _receiverId,
+      'audioReceiverId': 'audio-receiver-test',
+    });
+
+    await relay.dispose();
+  });
+
+  test('create rejects an audio receiver from another peer connection',
+      () async {
+    final receiver = RTCRtpReceiverNative(
+      'audio-receiver-test',
+      MediaStreamTrackNative('track', 'audio', 'audio', true, 'other-pc'),
+      RTCRtpParameters.fromMap(<String, dynamic>{
+        'transactionId': '',
+        'rtcp': <String, dynamic>{'cname': '', 'reducedSize': false},
+        'headerExtensions': <dynamic>[],
+        'encodings': <dynamic>[],
+        'codecs': <dynamic>[],
+        'degradationPreference': 'balanced',
+      }),
+      'other-pc',
+    );
+
+    await expectLater(
+      EncodedRelay.create(
+        newPeerConnection(),
+        newReceiver(),
+        audioReceiver: receiver,
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(calls, isNot(contains('createEncodedRelay')));
   });
 
   test('create throws UnsupportedError when the build has no relay', () async {
@@ -186,7 +236,10 @@ void main() {
     final events = <EncodedRelayEvent>[];
     final subscription = relay.events.listen(events.add);
 
-    relay.eventListener(<dynamic, dynamic>{'event': 'firstKeyFrame'});
+    relay.eventListener(<dynamic, dynamic>{
+      'event': 'firstKeyFrame',
+      'codec': 'av1',
+    });
     relay.eventListener(<dynamic, dynamic>{
       'event': 'resolutionChanged',
       'width': 1280,
@@ -197,6 +250,7 @@ void main() {
 
     expect(events, hasLength(3));
     expect(events[0], isA<EncodedRelayFirstKeyFrame>());
+    expect((events[0] as EncodedRelayFirstKeyFrame).codec, 'av1');
     expect(events[1], isA<EncodedRelayResolutionChanged>());
     expect((events[1] as EncodedRelayResolutionChanged).width, 1280);
     expect((events[1] as EncodedRelayResolutionChanged).height, 720);
@@ -216,6 +270,9 @@ void main() {
     expect(result.dropped, 2);
     expect(result.width, 1920);
     expect(result.height, 1080);
+    expect(result.codec, 'av1');
+    expect(result.audioPackets, 7);
+    expect(result.audioDropped, 3);
     expect(statsArguments, <String, dynamic>{'relayId': _relayId});
 
     await relay.dispose();

@@ -11,8 +11,9 @@ class EncodedRelay {
 
   static Future<EncodedRelay> create(
     RTCPeerConnection pc,
-    RTCRtpReceiver receiver,
-  ) async {
+    RTCRtpReceiver receiver, {
+    RTCRtpReceiver? audioReceiver,
+  }) async {
     throw UnsupportedError('EncodedRelay is not supported on the web');
   }
 

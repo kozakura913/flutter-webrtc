@@ -8,7 +8,10 @@ sealed class EncodedRelayEvent {
 
 /// The first key frame arrived. The relay starts forwarding from this frame.
 class EncodedRelayFirstKeyFrame extends EncodedRelayEvent {
-  const EncodedRelayFirstKeyFrame();
+  const EncodedRelayFirstKeyFrame({this.codec = ''});
+
+  /// Relay codec: `h264` or `av1`.
+  final String codec;
 }
 
 /// The relayed stream changed resolution.
@@ -33,6 +36,9 @@ class EncodedRelayStats {
     required this.dropped,
     required this.width,
     required this.height,
+    this.codec = '',
+    this.audioPackets = 0,
+    this.audioDropped = 0,
   });
 
   /// Frames forwarded to the local source.
@@ -41,8 +47,8 @@ class EncodedRelayStats {
   /// Forwarded frames that were key frames.
   final int keyFrames;
 
-  /// Frames discarded because they were not H.264, arrived before the first
-  /// key frame, or could not be converted to an encoded video frame.
+  /// Frames discarded because they were not H.264 or AV1, arrived before the
+  /// first key frame, or could not be converted to an encoded video frame.
   final int dropped;
 
   /// Width reported by the last forwarded frame, or 0 before the first one.
@@ -50,4 +56,15 @@ class EncodedRelayStats {
 
   /// Height reported by the last forwarded frame, or 0 before the first one.
   final int height;
+
+  /// Codec of the forwarded stream: `h264`, `av1`, or empty before the first
+  /// frame.
+  final String codec;
+
+  /// Opus packets accepted for the audio relay.
+  final int audioPackets;
+
+  /// Audio packets discarded because they were not Opus, did not fit the
+  /// carrier, or arrived when the relay was not running.
+  final int audioDropped;
 }
