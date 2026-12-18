@@ -93,9 +93,11 @@ def main() -> int:
               f"{len(added)} added")
         expected = (
             "SetEncodedVideoFrameObserver",
+            "SetEncodedAudioFrameObserver",
             "RequestKeyFrame",
             "CreateEncoded",
             "PassthroughH264",
+            "PassthroughAV1",
         )
         if not any(any(name in symbol for name in expected) for symbol in added):
             print("warning: none of the expected new symbols were exported")

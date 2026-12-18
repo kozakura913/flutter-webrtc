@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..7334844
+index 0000000..589dd95
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,376 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -24,6 +24,8 @@ index 0000000..7334844
 +#include <utility>
 +
 +#include "api/video/encoded_image.h"
++#include "api/video_codecs/scalability_mode.h"
++#include "common_video/generic_frame_descriptor/generic_frame_info.h"
 +#include "modules/video_coding/include/video_codec_interface.h"
 +#include "modules/video_coding/include/video_error_codes.h"
 +#include "rtc_base/logging.h"
@@ -40,27 +42,91 @@ index 0000000..7334844
 +  return name == "h264";
 +}
 +
-+bool HasH264(const std::vector<webrtc::SdpVideoFormat>& formats) {
-+  return std::any_of(formats.begin(), formats.end(), IsH264);
++bool IsAv1(const webrtc::SdpVideoFormat& format) {
++  std::string name = format.name;
++  std::transform(name.begin(), name.end(), name.begin(),
++                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++  return name == "av1" || name == "av01";
++}
++
++bool HasFormat(const std::vector<webrtc::SdpVideoFormat>& formats,
++               bool (*predicate)(const webrtc::SdpVideoFormat&)) {
++  return std::any_of(formats.begin(), formats.end(), predicate);
++}
++
++RTCEncodedVideoCodec ToRelayCodec(webrtc::VideoCodecType type) {
++  switch (type) {
++    case webrtc::kVideoCodecH264:
++      return RTCEncodedVideoCodec::kH264;
++    case webrtc::kVideoCodecAV1:
++      return RTCEncodedVideoCodec::kAV1;
++    default:
++      return RTCEncodedVideoCodec::kUnknown;
++  }
++}
++
++const char* CodecName(webrtc::VideoCodecType type) {
++  return type == webrtc::kVideoCodecAV1 ? "PassthroughAV1" : "PassthroughH264";
++}
++
++// AV1 needs a dependency descriptor for the receiver and for SFUs that forward
++// by frame dependencies. The relay only forwards a single spatial and temporal
++// layer, so describe exactly that structure (the L1T1 layout WebRTC uses in
++// ScalableVideoControllerNoLayering).
++webrtc::FrameDependencyStructure L1T1Structure() {
++  webrtc::FrameDependencyStructure structure;
++  structure.num_decode_targets = 1;
++  structure.num_chains = 1;
++  structure.decode_target_protected_by_chain = {0};
++
++  webrtc::FrameDependencyTemplate key_frame;
++  key_frame.decode_target_indications = {webrtc::DecodeTargetIndication::kSwitch};
++  key_frame.chain_diffs = {0};
++  structure.templates.push_back(key_frame);
++
++  webrtc::FrameDependencyTemplate delta_frame;
++  delta_frame.decode_target_indications = {
++      webrtc::DecodeTargetIndication::kSwitch};
++  delta_frame.chain_diffs = {1};
++  delta_frame.frame_diffs = {1};
++  structure.templates.push_back(delta_frame);
++
++  return structure;
++}
++
++// Only one spatial layer with one temporal layer is accepted. Anything else
++// would need dependencies the relay cannot produce.
++bool IsL1T1(const std::optional<webrtc::ScalabilityMode>& mode) {
++  return !mode.has_value() || *mode == webrtc::ScalabilityMode::kL1T1;
 +}
 +
 +}  // namespace
 +
 +PassthroughVideoEncoder::PassthroughVideoEncoder(
-+    std::unique_ptr<webrtc::VideoEncoder> fallback)
-+    : fallback_(std::move(fallback)) {}
++    std::unique_ptr<webrtc::VideoEncoder> fallback,
++    webrtc::VideoCodecType codec_type)
++    : fallback_(std::move(fallback)), codec_type_(codec_type) {}
 +
 +PassthroughVideoEncoder::~PassthroughVideoEncoder() = default;
 +
 +int PassthroughVideoEncoder::InitEncode(
 +    const webrtc::VideoCodec* codec_settings,
 +    const webrtc::VideoEncoder::Settings& settings) {
-+  if (!codec_settings || codec_settings->codecType != webrtc::kVideoCodecH264) {
++  if (!codec_settings ||
++      (codec_type_ != webrtc::kVideoCodecH264 &&
++       codec_type_ != webrtc::kVideoCodecAV1) ||
++      codec_settings->codecType != codec_type_) {
 +    return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
 +  }
 +  if (codec_settings->numberOfSimulcastStreams > 1) {
++    RTC_LOG(LS_WARNING) << CodecName(codec_settings->codecType)
++                        << " does not support simulcast; rejecting config";
++    return WEBRTC_VIDEO_CODEC_ERR_SIMULCAST_PARAMETERS_NOT_SUPPORTED;
++  }
++  if (codec_type_ == webrtc::kVideoCodecAV1 &&
++      !IsL1T1(codec_settings->GetScalabilityMode())) {
 +    RTC_LOG(LS_WARNING)
-+        << "PassthroughH264 does not support simulcast; rejecting config";
++        << "PassthroughAV1 only supports L1T1; rejecting config";
 +    return WEBRTC_VIDEO_CODEC_ERR_SIMULCAST_PARAMETERS_NOT_SUPPORTED;
 +  }
 +
@@ -100,8 +166,8 @@ index 0000000..7334844
 +    for (webrtc::VideoFrameType type : *frame_types) {
 +      if (type == webrtc::VideoFrameType::kVideoFrameKey) {
 +        ++requested_key_frames_;
-+        RTC_LOG(LS_INFO)
-+            << "PassthroughH264 key frame request #" << requested_key_frames_;
++        RTC_LOG(LS_INFO) << CodecName(codec_type_)
++                         << " key frame request #" << requested_key_frames_;
 +      }
 +    }
 +  }
@@ -111,10 +177,15 @@ index 0000000..7334844
 +  if (!decided_) {
 +    decided_ = true;
 +    passthrough_ = encoded != nullptr;
++    if (!passthrough_ && codec_type_ == webrtc::kVideoCodecAV1) {
++      RTC_LOG(LS_ERROR) << "PassthroughAV1 needs encoded frames, but the first "
++                           "frame has no encoded buffer";
++    }
 +  }
 +
 +  if (passthrough_) {
-+    if (!encoded) {
++    if (!encoded ||
++        encoded->codec() != ToRelayCodec(codec_type_)) {
 +      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
 +    }
 +    return EncodePassthrough(frame, *encoded, frame_types);
@@ -181,12 +252,28 @@ index 0000000..7334844
 +  image.set_end_of_temporal_unit(true);
 +
 +  webrtc::CodecSpecificInfo codec_info;
-+  codec_info.codecType = webrtc::kVideoCodecH264;
-+  codec_info.codecSpecific.H264.packetization_mode =
-+      webrtc::H264PacketizationMode::NonInterleaved;
-+  codec_info.codecSpecific.H264.temporal_idx = 0;
-+  codec_info.codecSpecific.H264.base_layer_sync = false;
-+  codec_info.codecSpecific.H264.idr_frame = is_key_frame;
++  codec_info.codecType = codec_type_;
++  if (codec_info.codecType == webrtc::kVideoCodecAV1) {
++    webrtc::GenericFrameInfo frame_info;
++    frame_info.encoder_buffers = {webrtc::CodecBufferUsage(
++        /*id=*/0, /*referenced=*/!is_key_frame, /*updated=*/true)};
++    frame_info.decode_target_indications = {
++        webrtc::DecodeTargetIndication::kSwitch};
++    frame_info.part_of_chain = {true};
++    codec_info.generic_frame_info = frame_info;
++    if (is_key_frame) {
++      // The structure has to ride on a key frame so that receivers can resolve
++      // the template ids of the following frames.
++      codec_info.template_structure = L1T1Structure();
++    }
++    codec_info.scalability_mode = webrtc::ScalabilityMode::kL1T1;
++  } else {
++    codec_info.codecSpecific.H264.packetization_mode =
++        webrtc::H264PacketizationMode::NonInterleaved;
++    codec_info.codecSpecific.H264.temporal_idx = 0;
++    codec_info.codecSpecific.H264.base_layer_sync = false;
++    codec_info.codecSpecific.H264.idr_frame = is_key_frame;
++  }
 +  codec_info.end_of_picture = true;
 +
 +  const webrtc::EncodedImageCallback::Result result =
@@ -209,7 +296,7 @@ index 0000000..7334844
 +webrtc::VideoEncoder::EncoderInfo PassthroughVideoEncoder::GetEncoderInfo()
 +    const {
 +  EncoderInfo info;
-+  info.implementation_name = "PassthroughH264";
++  info.implementation_name = CodecName(codec_type_);
 +  info.scaling_settings = VideoEncoder::ScalingSettings::kOff;
 +  info.requested_resolution_alignment = 1;
 +  info.supports_native_handle = true;
@@ -250,7 +337,7 @@ index 0000000..7334844
 +PassthroughVideoEncoderFactory::GetSupportedFormats() const {
 +  std::vector<webrtc::SdpVideoFormat> formats =
 +      delegate_->GetSupportedFormats();
-+  if (!HasH264(formats)) {
++  if (!HasFormat(formats, IsH264)) {
 +    formats.emplace_back(
 +        "H264", webrtc::CodecParameterMap{{"profile-level-id", "42e01f"},
 +                                           {"packetization-mode", "1"},
@@ -259,6 +346,9 @@ index 0000000..7334844
 +        "H264", webrtc::CodecParameterMap{{"profile-level-id", "640c1f"},
 +                                           {"packetization-mode", "1"},
 +                                           {"level-asymmetry-allowed", "1"}});
++  }
++  if (!HasFormat(formats, IsAv1)) {
++    formats.push_back(webrtc::SdpVideoFormat::AV1Profile0());
 +  }
 +  return formats;
 +}
@@ -275,7 +365,11 @@ index 0000000..7334844
 +    std::optional<webrtc::Resolution> resolution) const {
 +  const CodecSupport delegate_support =
 +      delegate_->QueryCodecSupport(format, scalability_mode, resolution);
-+  if (delegate_support.is_supported || IsH264(format)) {
++  const bool passthrough_scalable =
++      !scalability_mode.has_value() || *scalability_mode == "L1T1";
++  if (delegate_support.is_supported ||
++      (IsH264(format) && passthrough_scalable) ||
++      (IsAv1(format) && passthrough_scalable)) {
 +    CodecSupport support;
 +    support.is_supported = true;
 +    support.is_power_efficient = delegate_support.is_power_efficient;
@@ -287,20 +381,24 @@ index 0000000..7334844
 +std::unique_ptr<webrtc::VideoEncoder> PassthroughVideoEncoderFactory::Create(
 +    const webrtc::Environment& env,
 +    const webrtc::SdpVideoFormat& format) {
-+  if (!IsH264(format)) {
-+    return delegate_->Create(env, format);
++  if (IsAv1(format)) {
++    return std::make_unique<PassthroughVideoEncoder>(
++        delegate_->Create(env, format), webrtc::kVideoCodecAV1);
 +  }
-+  return std::make_unique<PassthroughVideoEncoder>(
-+      delegate_->Create(env, format));
++  if (IsH264(format)) {
++    return std::make_unique<PassthroughVideoEncoder>(
++        delegate_->Create(env, format), webrtc::kVideoCodecH264);
++  }
++  return delegate_->Create(env, format);
 +}
 +
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_video_encoder.h b/src/passthrough_video_encoder.h
 new file mode 100644
-index 0000000..88fbfcd
+index 0000000..c44411b
 --- /dev/null
 +++ b/src/passthrough_video_encoder.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,93 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +
@@ -311,6 +409,7 @@ index 0000000..88fbfcd
 +#include <vector>
 +
 +#include "api/environment/environment.h"
++#include "api/video/video_codec_type.h"
 +#include "api/video_codecs/video_encoder.h"
 +#include "api/video_codecs/video_encoder_factory.h"
 +
@@ -319,13 +418,14 @@ index 0000000..88fbfcd
 +class EncodedVideoFrameBuffer;
 +
 +// A VideoEncoder that forwards RTCVideoFrame::CreateEncoded() frames as an
-+// EncodedImage without touching the H.264 bitstream. The first frame decides
-+// the mode: an encoded frame keeps the passthrough path, anything else switches
-+// to the wrapped encoder (for camera and VP8 screen shares).
++// EncodedImage without touching the H.264 or AV1 bitstream. The first frame
++// decides the mode: an encoded frame keeps the passthrough path, anything else
++// switches to the wrapped encoder (for camera and VP8 screen shares). AV1 has
++// no built-in encoder in this build, so an AV1 stream must always relay.
 +class PassthroughVideoEncoder : public webrtc::VideoEncoder {
 + public:
-+  explicit PassthroughVideoEncoder(
-+      std::unique_ptr<webrtc::VideoEncoder> fallback);
++  PassthroughVideoEncoder(std::unique_ptr<webrtc::VideoEncoder> fallback,
++                          webrtc::VideoCodecType codec_type);
 +  ~PassthroughVideoEncoder() override;
 +
 +  int InitEncode(const webrtc::VideoCodec* codec_settings,
@@ -347,6 +447,7 @@ index 0000000..88fbfcd
 +  bool InitFallback();
 +
 +  std::unique_ptr<webrtc::VideoEncoder> fallback_;
++  const webrtc::VideoCodecType codec_type_;
 +  webrtc::EncodedImageCallback* callback_ = nullptr;
 +  webrtc::VideoCodec codec_settings_;
 +  std::optional<webrtc::VideoEncoder::Settings> encoder_settings_;
@@ -363,9 +464,11 @@ index 0000000..88fbfcd
 +  int requested_key_frames_ = 0;
 +};
 +
-+// Wraps another encoder factory. It adds the H.264 formats the passthrough
-+// encoder accepts (when the delegate does not already advertise H.264) and
-+// returns a PassthroughVideoEncoder for H.264.
++// Wraps another encoder factory. It adds the H.264 and AV1 formats the
++// passthrough encoder accepts when the delegate does not advertise them, and
++// returns a PassthroughVideoEncoder for those codecs. The build has no AV1
++// encoder, so AV1 is only usable when the frames come from an encoded relay;
++// an AV1 stream without encoded frames fails in Encode().
 +class PassthroughVideoEncoderFactory : public webrtc::VideoEncoderFactory {
 + public:
 +  explicit PassthroughVideoEncoderFactory(
@@ -390,7 +493,7 @@ index 0000000..88fbfcd
 +
 +#endif  // LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 diff --git a/src/rtc_peerconnection_factory_impl.cc b/src/rtc_peerconnection_factory_impl.cc
-index cf524b6..9b61a0e 100644
+index cf524b6..f268d9d 100644
 --- a/src/rtc_peerconnection_factory_impl.cc
 +++ b/src/rtc_peerconnection_factory_impl.cc
 @@ -1,5 +1,7 @@
@@ -414,8 +517,8 @@ index cf524b6..9b61a0e 100644
 +#else
 +    video_encoder_factory = webrtc::CreateBuiltinVideoEncoderFactory();
 +#endif
-+    // The wrapper decides per stream whether to pass encoded H.264 frames
-+    // through or hand the stream to the wrapped encoder.
++    // The wrapper decides per stream whether to pass encoded H.264 or AV1
++    // frames through or hand the stream to the wrapped encoder.
 +    video_encoder_factory = std::make_unique<PassthroughVideoEncoderFactory>(
 +        std::move(video_encoder_factory));
 +

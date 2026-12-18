@@ -10,8 +10,13 @@ the two workflows apply the patches at build time.
   from an `RTCRtpReceiver` without decoding them.
 - `patches/02-encoded-video-frame.patch`: adds `RTCVideoFrame::CreateEncoded`
   and keeps encoded frames out of the video adapter.
-- `patches/03-passthrough-video-encoder.patch`: adds the switching H.264
-  passthrough encoder and factory wrapper.
+- `patches/03-passthrough-video-encoder.patch`: adds the switching H.264 and
+  AV1 passthrough encoder and factory wrapper. AV1 is limited to L1T1 and needs
+  the frame dependency structure the patch attaches to key frames.
+- `patches/04-passthrough-audio-encoder.patch`: adds the Opus passthrough
+  encoder and factory wrapper. Relayed Opus packets travel through the local
+  audio source as PCM carriers (see `include/rtc_passthrough_audio.h`), so they
+  are never decoded and re-encoded.
 - `patches/core/add-webrtc-bundle-target.patch`: adds the `webrtc_bundle`
   complete static library used by stage A.
 - `scripts/stage_a.py`: builds the bundle (slow, run manually).
@@ -21,10 +26,13 @@ the two workflows apply the patches at build time.
 - `scripts/verify.py`: compares exported symbols with the reference build.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
-`release_tag` in `VERSIONS`. `libwebrtc-build.yml` uses that Release as the
-persistent store: it downloads the bundle when present, otherwise runs stage A
+`artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent).
+`libwebrtc-build.yml` uses the `release_tag` Release as the persistent store for
+the stage A bundle: it downloads the bundle when present, otherwise runs stage A
 and uploads the result. The actions cache is only a speed-up. `release_tag` is
 also the bundle cache key, so bump it when the WebRTC commit, the core GN patch,
-the GN args, or the bundle layout change. The same job also uploads the final
-`libwebrtc-linux-x64-release.zip` to the Release so the plugin's CMake can
-download it. `libwebrtc-bundle.yml` remains a manual rebuild/publish fallback.
+the GN args, or the bundle layout change. The same job uploads the final
+`libwebrtc-linux-x64-release.zip` to the `artifact_tag` Release so the plugin's
+CMake can download it, which lets a stage B only change (the wrapper patches)
+ship without rebuilding the bundle. `libwebrtc-bundle.yml` remains a manual
+rebuild/publish fallback.

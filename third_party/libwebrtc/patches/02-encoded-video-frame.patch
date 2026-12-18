@@ -1,18 +1,20 @@
 diff --git a/include/rtc_video_frame.h b/include/rtc_video_frame.h
-index a69023f..033dfa8 100644
+index a69023f..7dd44d0 100644
 --- a/include/rtc_video_frame.h
 +++ b/include/rtc_video_frame.h
-@@ -24,8 +24,20 @@ class RTCVideoFrame : public RefCountInterface {
+@@ -24,8 +24,22 @@ class RTCVideoFrame : public RefCountInterface {
        int width, int height, const uint8_t* data_y, int stride_y,
        const uint8_t* data_u, int stride_u, const uint8_t* data_v, int stride_v);
  
-+  // Wraps an Annex B H.264 access unit in a frame whose buffer type is
-+  // kNative. The frame cannot be converted to I420; it is meant to be passed
-+  // through to a passthrough encoder. When width or height is 0, the SPS in
-+  // `annexb` is used to fill them in.
++  // Wraps an encoded access unit in a frame whose buffer type is kNative. The
++  // frame cannot be converted to I420; it is meant to be passed through to a
++  // passthrough encoder. For H.264 the data is Annex B and, when width or
++  // height is 0, the SPS in the data fills them in. For AV1 the data is the
++  // OBU stream of the AV1 depacketizer and the caller must supply the
++  // resolution.
 +  LIB_WEBRTC_API static scoped_refptr<RTCVideoFrame> CreateEncoded(
-+      const uint8_t* annexb, size_t size, int width, int height,
-+      bool is_key_frame, VideoRotation rotation);
++      const uint8_t* data, size_t size, RTCEncodedVideoCodec codec, int width,
++      int height, bool is_key_frame, VideoRotation rotation);
 +
    virtual scoped_refptr<RTCVideoFrame> Copy() = 0;
  
@@ -56,7 +58,7 @@ index 88ef99b..237fd0c 100644
    libwebrtc::scoped_refptr<libwebrtc::VideoFrameBufferImpl> input(
        new libwebrtc::RefCountedObject<libwebrtc::VideoFrameBufferImpl>(
 diff --git a/src/rtc_video_frame_impl.cc b/src/rtc_video_frame_impl.cc
-index a692ec1..da577fa 100644
+index a692ec1..2e8eda8 100644
 --- a/src/rtc_video_frame_impl.cc
 +++ b/src/rtc_video_frame_impl.cc
 @@ -1,6 +1,9 @@
@@ -129,19 +131,19 @@ index a692ec1..da577fa 100644
  
    webrtc::scoped_refptr<webrtc::I420Buffer> dest =
        webrtc::I420Buffer::Create(dest_width, dest_height);
-@@ -148,4 +168,58 @@ scoped_refptr<RTCVideoFrame> RTCVideoFrame::Create(
+@@ -148,4 +168,63 @@ scoped_refptr<RTCVideoFrame> RTCVideoFrame::Create(
    return frame;
  }
  
 +scoped_refptr<RTCVideoFrame> RTCVideoFrame::CreateEncoded(
-+    const uint8_t* annexb, size_t size, int width, int height,
-+    bool is_key_frame, VideoRotation rotation) {
-+  if (annexb == nullptr || size == 0) {
++    const uint8_t* data_ptr, size_t size, RTCEncodedVideoCodec codec,
++    int width, int height, bool is_key_frame, VideoRotation rotation) {
++  if (data_ptr == nullptr || size == 0) {
 +    return nullptr;
 +  }
 +
-+  std::vector<uint8_t> data(annexb, annexb + size);
-+  if (width <= 0 || height <= 0) {
++  std::vector<uint8_t> data(data_ptr, data_ptr + size);
++  if (codec == RTCEncodedVideoCodec::kH264 && (width <= 0 || height <= 0)) {
 +    const std::span<const uint8_t> span(data);
 +    for (const webrtc::H264::NaluIndex& nalu :
 +         webrtc::H264::FindNaluIndices(span)) {
@@ -161,10 +163,15 @@ index a692ec1..da577fa 100644
 +      }
 +    }
 +  }
++  // AV1 has no equivalent parser here and the passthrough encoder needs a
++  // usable resolution, so the caller has to provide it.
++  if (width <= 0 || height <= 0) {
++    return nullptr;
++  }
 +
 +  webrtc::scoped_refptr<EncodedVideoFrameBuffer> buffer =
 +      webrtc::make_ref_counted<EncodedVideoFrameBuffer>(
-+          std::move(data), width, height, is_key_frame);
++          std::move(data), codec, width, height, is_key_frame);
 +  webrtc::scoped_refptr<webrtc::VideoFrameBuffer> frame_buffer = buffer;
 +  scoped_refptr<VideoFrameBufferImpl> frame =
 +      scoped_refptr<VideoFrameBufferImpl>(
@@ -189,10 +196,10 @@ index a692ec1..da577fa 100644
 +
  }  // namespace libwebrtc
 diff --git a/src/rtc_video_frame_impl.h b/src/rtc_video_frame_impl.h
-index cf40b73..ec18b73 100644
+index cf40b73..8ea1bc0 100644
 --- a/src/rtc_video_frame_impl.h
 +++ b/src/rtc_video_frame_impl.h
-@@ -4,11 +4,53 @@
+@@ -4,11 +4,57 @@
  #include "api/video/i420_buffer.h"
  #include "api/video/video_frame_buffer.h"
  #include "api/video/video_rotation.h"
@@ -203,13 +210,15 @@ index cf40b73..ec18b73 100644
  
  namespace libwebrtc {
  
-+// A kNative buffer that owns an Annex B H.264 access unit. It deliberately
-+// has no I420 representation, so nothing may scale or convert it.
++// A kNative buffer that owns an encoded access unit. It deliberately has no
++// I420 representation, so nothing may scale or convert it.
 +class EncodedVideoFrameBuffer : public webrtc::VideoFrameBuffer {
 + public:
-+  EncodedVideoFrameBuffer(std::vector<uint8_t> data, int width, int height,
++  EncodedVideoFrameBuffer(std::vector<uint8_t> data,
++                          RTCEncodedVideoCodec codec, int width, int height,
 +                          bool is_key_frame)
 +      : data_(std::move(data)),
++        codec_(codec),
 +        width_(width),
 +        height_(height),
 +        is_key_frame_(is_key_frame) {}
@@ -234,10 +243,12 @@ index cf40b73..ec18b73 100644
 +  }
 +
 +  const std::vector<uint8_t>& data() const { return data_; }
++  RTCEncodedVideoCodec codec() const { return codec_; }
 +  bool is_key_frame() const { return is_key_frame_; }
 +
 + private:
 +  std::vector<uint8_t> data_;
++  RTCEncodedVideoCodec codec_;
 +  int width_;
 +  int height_;
 +  bool is_key_frame_;
@@ -246,7 +257,7 @@ index cf40b73..ec18b73 100644
  class VideoFrameBufferImpl : public RTCVideoFrame {
   public:
    VideoFrameBufferImpl(
-@@ -39,6 +81,8 @@ class VideoFrameBufferImpl : public RTCVideoFrame {
+@@ -39,6 +85,8 @@ class VideoFrameBufferImpl : public RTCVideoFrame {
    int ConvertToARGB(Type type, uint8_t* dst_argb, int dst_stride_argb,
                      int dest_width, int dest_height) override;
  

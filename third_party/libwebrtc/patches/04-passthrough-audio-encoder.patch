@@ -1,0 +1,533 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index fcd22df..d23c525 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -140,6 +140,8 @@ rtc_shared_library("libwebrtc") {
+     "src/rtc_frame_cryptor_impl.h",
+     "src/rtc_ice_candidate_impl.cc",
+     "src/rtc_ice_candidate_impl.h",
++    "src/passthrough_audio_encoder.cc",
++    "src/passthrough_audio_encoder.h",
+     "src/passthrough_video_encoder.cc",
+     "src/passthrough_video_encoder.h",
+     "src/rtc_media_stream_impl.cc",
+diff --git a/include/rtc_passthrough_audio.h b/include/rtc_passthrough_audio.h
+new file mode 100644
+index 0000000..f527144
+--- /dev/null
++++ b/include/rtc_passthrough_audio.h
+@@ -0,0 +1,117 @@
++#ifndef LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
++#define LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace libwebrtc {
++namespace passthrough_audio {
++
++// WebRTC audio streams always hand 10 ms of 48 kHz PCM to the encoder. The
++// relay uses each 10 ms block as a carrier: the first bytes are a small header
++// and the rest holds the bytes of an Opus packet coming from the receiving
++// peer. PassthroughAudioEncoder recognizes the header and emits the packet
++// unchanged instead of encoding the samples.
++constexpr size_t kCarrierSampleRateHz = 48000;
++constexpr size_t kCarrierSamplesPer10Ms = kCarrierSampleRateHz / 100;
++constexpr size_t kCarrierBytesPer10Ms = kCarrierSamplesPer10Ms * 2;
++
++// magic "WRAP", version, sequence, index, total, length (u16), checksum,
++// reserved.
++constexpr size_t kHeaderSize = 12;
++constexpr size_t kMaxPayloadSize = kCarrierBytesPer10Ms - kHeaderSize;
++constexpr uint8_t kVersion = 1;
++
++struct CarrierHeader {
++  uint8_t sequence = 0;
++  // Index of this carrier inside the packet, 0 based.
++  uint8_t index = 0;
++  // Number of 10 ms carriers the packet spans.
++  uint8_t total = 0;
++  // Payload bytes stored in this carrier.
++  uint16_t length = 0;
++};
++
++// Number of carriers needed for `payload_size` bytes, or 0 when the packet is
++// too large or empty.
++inline uint8_t CarrierTotalFor(size_t payload_size) {
++  if (payload_size == 0 || payload_size > kMaxPayloadSize * 6) {
++    return 0;
++  }
++  return static_cast<uint8_t>((payload_size + kMaxPayloadSize - 1) /
++                              kMaxPayloadSize);
++}
++
++// True when `bytes` starts with the carrier magic and version, even if the
++// rest of the header is invalid. Callers use it to tell a damaged carrier from
++// ordinary PCM.
++inline bool IsCarrier(const uint8_t* bytes, size_t size) {
++  static constexpr uint8_t kMagic[4] = {'W', 'R', 'A', 'P'};
++  return bytes != nullptr && size >= kHeaderSize &&
++         std::memcmp(bytes, kMagic, sizeof(kMagic)) == 0 &&
++         bytes[4] == kVersion;
++}
++
++// Returns true when `bytes` (10 ms of PCM at 48 kHz) starts with a valid
++// carrier header.
++inline bool ParseCarrier(const uint8_t* bytes,
++                         size_t size,
++                         CarrierHeader* header) {
++  if (!IsCarrier(bytes, size) || header == nullptr) {
++    return false;
++  }
++  header->sequence = bytes[5];
++  header->index = bytes[6];
++  header->total = bytes[7];
++  header->length = static_cast<uint16_t>(bytes[8] | (bytes[9] << 8));
++  if (header->total == 0 || header->index >= header->total ||
++      header->length == 0 || header->length > kMaxPayloadSize ||
++      kHeaderSize + header->length > size) {
++    return false;
++  }
++  uint8_t checksum = 0;
++  for (size_t i = 0; i < header->length; ++i) {
++    checksum ^= bytes[kHeaderSize + i];
++  }
++  return checksum == bytes[10];
++}
++
++// Writes one carrier into `bytes` (10 ms of PCM at 48 kHz). Invalid input
++// leaves silence behind, which the encoder treats as ordinary audio.
++inline void WriteCarrier(uint8_t* bytes,
++                         size_t size,
++                         uint8_t sequence,
++                         uint8_t index,
++                         uint8_t total,
++                         const uint8_t* payload,
++                         size_t length) {
++  static constexpr uint8_t kMagic[4] = {'W', 'R', 'A', 'P'};
++  if (bytes == nullptr) {
++    return;
++  }
++  std::memset(bytes, 0, size);
++  if (payload == nullptr || length == 0 || length > kMaxPayloadSize ||
++      total == 0 || index >= total || size < kHeaderSize + length) {
++    return;
++  }
++  std::memcpy(bytes, kMagic, sizeof(kMagic));
++  bytes[4] = kVersion;
++  bytes[5] = sequence;
++  bytes[6] = index;
++  bytes[7] = total;
++  bytes[8] = static_cast<uint8_t>(length & 0xFF);
++  bytes[9] = static_cast<uint8_t>((length >> 8) & 0xFF);
++  uint8_t checksum = 0;
++  for (size_t i = 0; i < length; ++i) {
++    checksum ^= payload[i];
++  }
++  bytes[10] = checksum;
++  bytes[11] = 0;
++  std::memcpy(bytes + kHeaderSize, payload, length);
++}
++
++}  // namespace passthrough_audio
++}  // namespace libwebrtc
++
++#endif  // LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
+diff --git a/src/passthrough_audio_encoder.cc b/src/passthrough_audio_encoder.cc
+new file mode 100644
+index 0000000..42c70e9
+--- /dev/null
++++ b/src/passthrough_audio_encoder.cc
+@@ -0,0 +1,250 @@
++#include "passthrough_audio_encoder.h"
++
++#include <cstring>
++#include <string>
++#include <utility>
++
++#include "api/audio_codecs/audio_encoder_factory.h"
++#include "rtc_base/logging.h"
++#include "rtc_passthrough_audio.h"
++
++namespace libwebrtc {
++
++namespace {
++
++bool IsOpus(const webrtc::SdpAudioFormat& format) {
++  // multiopus carries more than two channels and would not survive the mono
++  // carrier, so only plain Opus is wrapped.
++  return format.name == "opus";
++}
++
++}  // namespace
++
++PassthroughAudioEncoder::PassthroughAudioEncoder(
++    std::unique_ptr<webrtc::AudioEncoder> fallback,
++    int payload_type)
++    : fallback_(std::move(fallback)), payload_type_(payload_type) {}
++
++PassthroughAudioEncoder::~PassthroughAudioEncoder() = default;
++
++int PassthroughAudioEncoder::SampleRateHz() const {
++  return fallback_->SampleRateHz();
++}
++
++size_t PassthroughAudioEncoder::NumChannels() const {
++  return fallback_->NumChannels();
++}
++
++int PassthroughAudioEncoder::RtpTimestampRateHz() const {
++  return fallback_->RtpTimestampRateHz();
++}
++
++size_t PassthroughAudioEncoder::Num10MsFramesInNextPacket() const {
++  if (pending_) {
++    return pending_total_ - pending_received_ + 1;
++  }
++  return 1;
++}
++
++size_t PassthroughAudioEncoder::Max10MsFramesInAPacket() const {
++  return 6;
++}
++
++int PassthroughAudioEncoder::GetTargetBitrate() const {
++  return fallback_->GetTargetBitrate();
++}
++
++std::optional<std::pair<webrtc::TimeDelta, webrtc::TimeDelta>>
++PassthroughAudioEncoder::GetFrameLengthRange() const {
++  return fallback_->GetFrameLengthRange();
++}
++
++std::optional<std::pair<webrtc::DataRate, webrtc::DataRate>>
++PassthroughAudioEncoder::GetBitrateRange() const {
++  return fallback_->GetBitrateRange();
++}
++
++void PassthroughAudioEncoder::Reset() {
++  fallback_->Reset();
++  ResetPending();
++}
++
++bool PassthroughAudioEncoder::SetFec(bool enable) {
++  return fallback_->SetFec(enable);
++}
++
++bool PassthroughAudioEncoder::SetDtx(bool enable) {
++  return fallback_->SetDtx(enable);
++}
++
++bool PassthroughAudioEncoder::GetDtx() const {
++  return fallback_->GetDtx();
++}
++
++bool PassthroughAudioEncoder::SetApplication(Application application) {
++  return fallback_->SetApplication(application);
++}
++
++void PassthroughAudioEncoder::SetMaxPlaybackRate(int frequency_hz) {
++  fallback_->SetMaxPlaybackRate(frequency_hz);
++}
++
++bool PassthroughAudioEncoder::EnableAudioNetworkAdaptor(
++    absl::string_view config) {
++  return fallback_->EnableAudioNetworkAdaptor(config);
++}
++
++void PassthroughAudioEncoder::DisableAudioNetworkAdaptor() {
++  fallback_->DisableAudioNetworkAdaptor();
++}
++
++void PassthroughAudioEncoder::OnReceivedUplinkPacketLossFraction(
++    float uplink_packet_loss_fraction) {
++  fallback_->OnReceivedUplinkPacketLossFraction(uplink_packet_loss_fraction);
++}
++
++void PassthroughAudioEncoder::OnReceivedUplinkBandwidth(
++    int target_audio_bitrate_bps,
++    std::optional<int64_t> bwe_period_ms) {
++  fallback_->OnReceivedUplinkBandwidth(target_audio_bitrate_bps,
++                                       bwe_period_ms);
++}
++
++void PassthroughAudioEncoder::OnReceivedRtt(int rtt_ms) {
++  fallback_->OnReceivedRtt(rtt_ms);
++}
++
++void PassthroughAudioEncoder::OnReceivedOverhead(
++    size_t overhead_bytes_per_packet) {
++  fallback_->OnReceivedOverhead(overhead_bytes_per_packet);
++}
++
++void PassthroughAudioEncoder::SetReceiverFrameLengthRange(
++    int min_frame_length_ms,
++    int max_frame_length_ms) {
++  fallback_->SetReceiverFrameLengthRange(min_frame_length_ms,
++                                         max_frame_length_ms);
++}
++
++webrtc::ANAStats PassthroughAudioEncoder::GetANAStats() const {
++  return fallback_->GetANAStats();
++}
++
++webrtc::AudioEncoder::EncodedInfo PassthroughAudioEncoder::EncodeImpl(
++    uint32_t rtp_timestamp,
++    std::span<const int16_t> audio,
++    webrtc::Buffer* encoded) {
++  const size_t num_channels = NumChannels();
++  const size_t samples_per_channel =
++      num_channels > 0 ? audio.size() / num_channels : 0;
++  if (num_channels > 0 &&
++      samples_per_channel == passthrough_audio::kCarrierSamplesPer10Ms &&
++      SampleRateHz() ==
++          static_cast<int>(passthrough_audio::kCarrierSampleRateHz)) {
++    // A carrier stores its header in the samples of the first channel. When the
++    // stream is stereo the audio coding module up-mixes mono input by copying
++    // the channel, so the header is the same in every channel.
++    const auto* bytes = reinterpret_cast<const uint8_t*>(audio.data());
++    const size_t carrier_bytes = samples_per_channel * 2;
++    passthrough_audio::CarrierHeader header;
++    if (passthrough_audio::ParseCarrier(bytes, carrier_bytes, &header)) {
++      return EncodeCarrier(rtp_timestamp, bytes, carrier_bytes, header,
++                           encoded);
++    }
++    if (passthrough_audio::IsCarrier(bytes, carrier_bytes)) {
++      // A damaged carrier would sound like noise if it went to the Opus
++      // encoder, so drop it and start over with the next packet.
++      ResetPending();
++      return EncodedInfo();
++    }
++  }
++
++  // Ordinary audio (a microphone, a muted relay track, or a stream that never
++  // relays audio) belongs to the wrapped encoder.
++  ResetPending();
++  return fallback_->Encode(rtp_timestamp, audio, encoded);
++}
++
++webrtc::AudioEncoder::EncodedInfo PassthroughAudioEncoder::EncodeCarrier(
++    uint32_t rtp_timestamp,
++    const uint8_t* bytes,
++    size_t carrier_bytes,
++    const passthrough_audio::CarrierHeader& header,
++    webrtc::Buffer* encoded) {
++  RTC_DCHECK_LE(passthrough_audio::kHeaderSize + header.length, carrier_bytes);
++
++  if (header.index == 0) {
++    pending_ = true;
++    pending_sequence_ = header.sequence;
++    pending_total_ = header.total;
++    pending_received_ = 0;
++    pending_timestamp_ = rtp_timestamp;
++    pending_data_.clear();
++  } else if (!pending_ || header.sequence != pending_sequence_ ||
++             header.total != pending_total_ ||
++             header.index != pending_received_ + 1) {
++    // Carriers of a packet are unusable when one of them is missing. The
++    // receiver reorders audio before the relay, so this only happens on loss.
++    ResetPending();
++    return EncodedInfo();
++  }
++
++  pending_data_.insert(
++      pending_data_.end(), bytes + passthrough_audio::kHeaderSize,
++      bytes + passthrough_audio::kHeaderSize + header.length);
++  ++pending_received_;
++
++  if (pending_received_ < pending_total_) {
++    return EncodedInfo();
++  }
++
++  EncodedInfo info;
++  info.encoded_bytes = pending_data_.size();
++  info.encoded_timestamp = pending_timestamp_;
++  info.payload_type = payload_type_;
++  info.send_even_if_empty = false;
++  info.speech = true;
++  info.encoder_type = CodecType::kOpus;
++  encoded->AppendData(pending_data_.data(), pending_data_.size());
++  ResetPending();
++  return info;
++}
++
++void PassthroughAudioEncoder::ResetPending() {
++  pending_ = false;
++  pending_sequence_ = 0;
++  pending_total_ = 0;
++  pending_received_ = 0;
++  pending_timestamp_ = 0;
++  pending_data_.clear();
++}
++
++PassthroughAudioEncoderFactory::PassthroughAudioEncoderFactory(
++    webrtc::scoped_refptr<webrtc::AudioEncoderFactory> delegate)
++    : delegate_(std::move(delegate)) {}
++
++std::vector<webrtc::AudioCodecSpec>
++PassthroughAudioEncoderFactory::GetSupportedEncoders() {
++  return delegate_->GetSupportedEncoders();
++}
++
++std::optional<webrtc::AudioCodecInfo>
++PassthroughAudioEncoderFactory::QueryAudioEncoder(
++    const webrtc::SdpAudioFormat& format) {
++  return delegate_->QueryAudioEncoder(format);
++}
++
++std::unique_ptr<webrtc::AudioEncoder> PassthroughAudioEncoderFactory::Create(
++    const webrtc::Environment& env,
++    const webrtc::SdpAudioFormat& format,
++    Options options) {
++  std::unique_ptr<webrtc::AudioEncoder> encoder =
++      delegate_->Create(env, format, options);
++  if (!encoder || !IsOpus(format)) {
++    return encoder;
++  }
++  return std::make_unique<PassthroughAudioEncoder>(std::move(encoder),
++                                                   options.payload_type);
++}
++
++}  // namespace libwebrtc
+diff --git a/src/passthrough_audio_encoder.h b/src/passthrough_audio_encoder.h
+new file mode 100644
+index 0000000..7aae32b
+--- /dev/null
++++ b/src/passthrough_audio_encoder.h
+@@ -0,0 +1,107 @@
++#ifndef LIB_WEBRTC_PASSTHROUGH_AUDIO_ENCODER_HXX
++#define LIB_WEBRTC_PASSTHROUGH_AUDIO_ENCODER_HXX
++
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <span>
++#include <utility>
++#include <vector>
++
++#include "api/audio_codecs/audio_encoder.h"
++#include "api/audio_codecs/audio_encoder_factory.h"
++#include "api/environment/environment.h"
++#include "rtc_passthrough_audio.h"
++
++namespace libwebrtc {
++
++// An AudioEncoder that forwards Opus packets carried inside the PCM it is fed.
++// The relay writes the packets with libwebrtc::passthrough_audio::WriteCarrier
++// and this encoder emits them without decoding or re-encoding. Input that is
++// not a carrier (a microphone, or a muted track) is handed to the wrapped
++// encoder, so a stream that never carries relayed audio behaves exactly like
++// the built-in Opus encoder.
++class PassthroughAudioEncoder : public webrtc::AudioEncoder {
++ public:
++  PassthroughAudioEncoder(std::unique_ptr<webrtc::AudioEncoder> fallback,
++                          int payload_type);
++  ~PassthroughAudioEncoder() override;
++
++  int SampleRateHz() const override;
++  size_t NumChannels() const override;
++  int RtpTimestampRateHz() const override;
++  size_t Num10MsFramesInNextPacket() const override;
++  size_t Max10MsFramesInAPacket() const override;
++  int GetTargetBitrate() const override;
++  std::optional<std::pair<webrtc::TimeDelta, webrtc::TimeDelta>>
++  GetFrameLengthRange() const override;
++  std::optional<std::pair<webrtc::DataRate, webrtc::DataRate>> GetBitrateRange()
++      const override;
++
++  void Reset() override;
++  bool SetFec(bool enable) override;
++  bool SetDtx(bool enable) override;
++  bool GetDtx() const override;
++  bool SetApplication(Application application) override;
++  void SetMaxPlaybackRate(int frequency_hz) override;
++  bool EnableAudioNetworkAdaptor(absl::string_view config) override;
++  void DisableAudioNetworkAdaptor() override;
++  void OnReceivedUplinkPacketLossFraction(
++      float uplink_packet_loss_fraction) override;
++  void OnReceivedUplinkBandwidth(
++      int target_audio_bitrate_bps,
++      std::optional<int64_t> bwe_period_ms) override;
++  void OnReceivedRtt(int rtt_ms) override;
++  void OnReceivedOverhead(size_t overhead_bytes_per_packet) override;
++  void SetReceiverFrameLengthRange(int min_frame_length_ms,
++                                   int max_frame_length_ms) override;
++  webrtc::ANAStats GetANAStats() const override;
++
++ protected:
++  EncodedInfo EncodeImpl(uint32_t rtp_timestamp,
++                         std::span<const int16_t> audio,
++                         webrtc::Buffer* encoded) override;
++
++ private:
++  EncodedInfo EncodeCarrier(uint32_t rtp_timestamp,
++                            const uint8_t* bytes,
++                            size_t carrier_bytes,
++                            const passthrough_audio::CarrierHeader& header,
++                            webrtc::Buffer* encoded);
++  void ResetPending();
++
++  std::unique_ptr<webrtc::AudioEncoder> fallback_;
++  const int payload_type_;
++
++  // Reassembly state for the packet currently being carried. Only one packet
++  // is in flight at a time; carriers of a newer packet replace the state.
++  bool pending_ = false;
++  uint8_t pending_sequence_ = 0;
++  uint8_t pending_total_ = 0;
++  uint8_t pending_received_ = 0;
++  uint32_t pending_timestamp_ = 0;
++  std::vector<uint8_t> pending_data_;
++};
++
++// Wraps another audio encoder factory and returns a PassthroughAudioEncoder for
++// Opus. Other formats are created by the wrapped factory untouched.
++class PassthroughAudioEncoderFactory : public webrtc::AudioEncoderFactory {
++ public:
++  explicit PassthroughAudioEncoderFactory(
++      webrtc::scoped_refptr<webrtc::AudioEncoderFactory> delegate);
++
++  std::vector<webrtc::AudioCodecSpec> GetSupportedEncoders() override;
++  std::optional<webrtc::AudioCodecInfo> QueryAudioEncoder(
++      const webrtc::SdpAudioFormat& format) override;
++  std::unique_ptr<webrtc::AudioEncoder> Create(
++      const webrtc::Environment& env,
++      const webrtc::SdpAudioFormat& format,
++      Options options) override;
++
++ private:
++  webrtc::scoped_refptr<webrtc::AudioEncoderFactory> delegate_;
++};
++
++}  // namespace libwebrtc
++
++#endif  // LIB_WEBRTC_PASSTHROUGH_AUDIO_ENCODER_HXX
+diff --git a/src/rtc_peerconnection_factory_impl.cc b/src/rtc_peerconnection_factory_impl.cc
+index f268d9d..e10edce 100644
+--- a/src/rtc_peerconnection_factory_impl.cc
++++ b/src/rtc_peerconnection_factory_impl.cc
+@@ -1,5 +1,6 @@
+ #include "rtc_peerconnection_factory_impl.h"
+ 
++#include "passthrough_audio_encoder.h"
+ #include "passthrough_video_encoder.h"
+ 
+ #include "api/audio_codecs/builtin_audio_decoder_factory.h"
+@@ -110,9 +111,15 @@ bool RTCPeerConnectionFactoryImpl::Initialize() {
+     video_encoder_factory = std::make_unique<PassthroughVideoEncoderFactory>(
+         std::move(video_encoder_factory));
+ 
++    // Opus streams whose PCM carries relayed packets are passed through;
++    // everything else is encoded by the wrapped factory.
++    webrtc::scoped_refptr<webrtc::AudioEncoderFactory> audio_encoder_factory =
++        webrtc::make_ref_counted<PassthroughAudioEncoderFactory>(
++            webrtc::CreateBuiltinAudioEncoderFactory());
++
+     rtc_peerconnection_factory_ = CreatePeerConnectionFactory(
+         network_thread_.get(), worker_thread_.get(), signaling_thread_.get(),
+-        audio_device_module_, webrtc::CreateBuiltinAudioEncoderFactory(),
++        audio_device_module_, std::move(audio_encoder_factory),
+         webrtc::CreateBuiltinAudioDecoderFactory(),
+         std::move(video_encoder_factory),
+ #if defined(USE_INTEL_MEDIA_SDK)

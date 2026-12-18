@@ -122,13 +122,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             binutils clang git lld ninja-build python3 unzip zstd
 
-      - name: Resolve bundle name
+      - name: Resolve bundle and artifact names
         id: paths
         run: |
           set -euo pipefail
           tag=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['release_tag'])")
+          artifact=$(python3 -c "import json; v=json.load(open('third_party/libwebrtc/VERSIONS')); print(v.get('artifact_tag') or v['release_tag'])")
           asset=$(python3 -c "import json; print(json.load(open('third_party/libwebrtc/VERSIONS'))['bundle']['asset'])")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "artifact_tag=$artifact" >> "$GITHUB_OUTPUT"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
       - name: Download bundle
@@ -156,7 +158,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          tag="${{ steps.paths.outputs.tag }}"
+          # The bundle keeps its release tag, but a new libwebrtc build gets its
+          # own artifact tag so the stage A bundle is not rebuilt for a stage B
+          # only change.
+          tag="${{ steps.paths.outputs.artifact_tag }}"
           asset="$RUNNER_TEMP/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip"
           gh release view "$tag" >/dev/null 2>&1 || \
             gh release create "$tag" --title "$tag" \

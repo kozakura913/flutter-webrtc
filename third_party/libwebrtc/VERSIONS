@@ -1,5 +1,6 @@
 {
   "release_tag": "m150.7871.09-p5",
+  "artifact_tag": "m150.7871.09-p6",
   "base_version": "m150.7871.09",
   "repositories": {
     "webrtc": {
@@ -46,9 +47,10 @@
     "sha256": ""
   },
   "patches": {
-    "01-receiver-encoded-frames.patch": "99be0ff58ade359942985279318c98825ddb4566729fac14e3dce1fde1757297",
-    "02-encoded-video-frame.patch": "1102a8e1442227d6f92606b49fbe16d61231a3f746b6213a869b27e775212d2b",
-    "03-passthrough-video-encoder.patch": "bce1b2f79ffffadf4e76e4c1ba91c103b380f57983f22fa99cbf457c698091ab",
+    "01-receiver-encoded-frames.patch": "e45d3b692ed884344e3033c58733fd69227194cba7cd0e6971cc29ecf20b2735",
+    "02-encoded-video-frame.patch": "9b84609b8f57e3e3e1812165da9c60811db193686cfb6c14586373f3553ff393",
+    "03-passthrough-video-encoder.patch": "15bbad8a717adcf9e2ea01d4b3ea1296586a91d1ec398cd0219d6e071e7cce7b",
+    "04-passthrough-audio-encoder.patch": "3fa437f5656f7700e5621c5c867ade45e698b03241ed29ccf3dfa671979634e7",
     "core/add-webrtc-bundle-target.patch": "fe0320aab993a542e6d4a43de2575c26f11e9cfed0298eeb514ebf6d419e9620"
   }
 }

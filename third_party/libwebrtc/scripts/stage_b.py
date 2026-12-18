@@ -2,7 +2,7 @@
 """Build the patched libwebrtc shared library from a stage A bundle.
 
 This is stage B from docs/design/obs_whip/libwebrtc_patch_plan.md. It downloads
-(or reuses) the bundle produced by ``stage_a.py``, applies patches 01-03 to the
+(or reuses) the bundle produced by ``stage_a.py``, applies patches 01-04 to the
 pinned libwebrtc-wrapper checkout, compiles the wrapper sources with the
 recorded flags, links ``libwebrtc.so``, and writes the same
 ``libwebrtc-linux-x64-release.zip`` layout that third_party/CMakeLists.txt
@@ -33,6 +33,7 @@ PATCHES = [
     "01-receiver-encoded-frames.patch",
     "02-encoded-video-frame.patch",
     "03-passthrough-video-encoder.patch",
+    "04-passthrough-audio-encoder.patch",
 ]
 
 
