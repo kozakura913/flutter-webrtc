@@ -15,7 +15,9 @@ the two workflows apply the patches at build time.
 - `patches/core/add-webrtc-bundle-target.patch`: adds the `webrtc_bundle`
   complete static library used by stage A.
 - `scripts/stage_a.py`: builds the bundle (slow, run manually).
-- `scripts/stage_b.py`: builds and packages `libwebrtc.so` from a bundle.
+- `scripts/stage_b.py`: builds and packages `libwebrtc.so` from a bundle. The
+  link step needs the development packages for the system libraries the
+  wrapper uses (GLib/GIO, X11, GBM, libdrm); the build workflow installs them.
 - `scripts/verify.py`: compares exported symbols with the reference build.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
