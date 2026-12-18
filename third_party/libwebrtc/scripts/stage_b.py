@@ -254,6 +254,7 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
                                   compile_flags["out_dir"], bundle)
 
     filtered = [arguments[0]]
+    libraries = []
     skip_next = False
     for argument in arguments[1:]:
         if skip_next:
@@ -273,6 +274,9 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
             continue
         if argument.startswith("-L"):
             continue
+        if argument in ("-Wl,--whole-archive", "-Wl,--no-whole-archive",
+                        "-Wl,--start-group", "-Wl,--end-group"):
+            continue
         if argument.startswith("-Wl,--version-script=") or \
                 argument.startswith("-Wl,--dynamic-list="):
             continue
@@ -286,6 +290,9 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
             continue
         if argument.startswith("/") and ".so" in argument:
             continue
+        if argument.startswith("-l"):
+            libraries.append(argument)
+            continue
         if argument.startswith("-"):
             filtered.append(argument)
 
@@ -297,7 +304,7 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
     run_with_unknown_option_retry(
         filtered + [str(item) for item in objects] +
         ["-Wl,--start-group"] + bundle_libs + ["-Wl,--end-group"] +
-        ["-o", str(output)])
+        libraries + ["-o", str(output)])
 
 
 def package(wrapper: Path, library: Path, output: Path) -> Path:

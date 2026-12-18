@@ -353,8 +353,11 @@ def main() -> int:
     gn_args = " ".join(versions["gn_args"])
     run(["gn", "gen", str(out_dir), f"--args={gn_args}",
          "--export-compile-commands"], cwd=src_dir)
-    run(["autoninja", "-C", str(out_dir), "webrtc_bundle", "libc++",
-         "libc++abi", "libwebrtc"], cwd=src_dir)
+    # Keep Ninja's @response files after the build. Ninja and Siso delete them
+    # once the link command succeeds, but stage B needs the recorded link
+    # command with the response file expanded.
+    run(["ninja", "-d", "keeprsp", "-C", str(out_dir), "webrtc_bundle",
+         "libc++", "libc++abi", "libwebrtc"], cwd=src_dir)
 
     output = Path(args.output_dir).resolve() if args.output_dir else \
         work / "_package" / BUNDLE_NAME
