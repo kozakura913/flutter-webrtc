@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -125,10 +126,80 @@ def copy_headers(src_dir: Path, out_dir: Path, bundle: Path):
             shutil.copytree(source, bundle / "include" / "third_party" / name,
                             dirs_exist_ok=True)
 
+    # libc++ needs the generated ABI configuration. It is normally produced in
+    # the build tree; copy it when present, otherwise write the Chromium ABI
+    # defaults used by the prebuilt archive.
+    config_site = next(
+        (path for root in (src_dir, out_dir)
+         for path in root.rglob("__config_site") if path.is_file()), None)
+    config_dest = bundle / "include" / "third_party" / "libc++" / "__config_site"
+    config_dest.parent.mkdir(parents=True, exist_ok=True)
+    if config_site is not None:
+        shutil.copy2(config_site, config_dest)
+    else:
+        config_dest.write_text("""#ifndef _LIBCPP___CONFIG_SITE
+#define _LIBCPP___CONFIG_SITE
 
-def find_one(root: Path, name: str) -> Path | None:
-    matches = sorted(root.rglob(name))
-    return matches[0] if matches else None
+#define _LIBCPP_ABI_NAMESPACE __Cr
+#define _LIBCPP_ABI_VERSION 2
+#define _LIBCPP_ABI_FORCE_ITANIUM 1
+#define _LIBCPP_ABI_FORCE_MICROSOFT 0
+#define _LIBCPP_HAS_THREADS 1
+#define _LIBCPP_HAS_MONOTONIC_CLOCK 1
+#define _LIBCPP_HAS_MUSL_LIBC 0
+#define _LIBCPP_HAS_THREAD_API_PTHREAD 1
+#define _LIBCPP_HAS_THREAD_API_EXTERNAL 0
+#define _LIBCPP_HAS_THREAD_API_WIN32 0
+#define _LIBCPP_HAS_THREAD_API_C11 0
+#define _LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS 0
+#define _LIBCPP_HAS_FILESYSTEM 1
+#define _LIBCPP_HAS_RANDOM_DEVICE 1
+#define _LIBCPP_HAS_LOCALIZATION 1
+#define _LIBCPP_HAS_UNICODE 1
+#define _LIBCPP_HAS_WIDE_CHARACTERS 1
+#define _LIBCPP_HAS_TIME_ZONE_DATABASE 1
+#define _LIBCPP_INSTRUMENTED_WITH_ASAN 0
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_EXTENSIVE
+
+#endif
+""")
+
+
+def find_largest(root: Path, name: str) -> Path | None:
+    matches = [path for path in root.rglob(name) if path.is_file()]
+    return max(matches, key=lambda path: path.stat().st_size) if matches else None
+
+
+def _resolve_archive_member(member: str, archive: Path, out_dir: Path) -> str:
+    path = Path(member)
+    if path.is_absolute():
+        return str(path)
+    for base in (archive.parent, out_dir):
+        candidate = base / path
+        if candidate.is_file():
+            return str(candidate)
+    return member
+
+
+def make_fat_archive(source: Path, destination: Path, out_dir: Path):
+    """Copy an archive, expanding a thin archive into a normal one."""
+    with source.open("rb") as stream:
+        magic = stream.read(8)
+    if magic != b"!<thin>\n":
+        shutil.copy2(source, destination)
+    else:
+        members = subprocess.check_output(
+            ["ar", "t", str(source)], text=True).splitlines()
+        if not members:
+            raise SystemExit(f"thin archive has no members: {source}")
+        resolved = [_resolve_archive_member(member, source, out_dir)
+                    for member in members]
+        subprocess.run(["ar", "crs", str(destination), *resolved], check=True)
+
+    members = subprocess.check_output(
+        ["ar", "t", str(destination)], text=True).splitlines()
+    if not members:
+        raise SystemExit(f"archive is empty: {source}")
 
 
 def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
@@ -172,8 +243,26 @@ def write_flags(src_dir: Path, out_dir: Path, bundle: Path):
                   if "libwebrtc.so" in line and " -o " in line]
     if not link_lines:
         raise SystemExit("could not find the libwebrtc link command")
+
+    # The build wraps the real link command in gcc_solink_wrapper.py and passes
+    # the object list through a response file. Record the underlying clang
+    # command with the response file expanded, so stage B can rebuild it with
+    # the replacement wrapper objects.
+    tokens = shlex.split(link_lines[-1])
+    if "--" not in tokens:
+        raise SystemExit("link command has no compiler after --")
+    tokens = tokens[tokens.index("--") + 1:]
+    expanded = []
+    for token in tokens:
+        if token.startswith("@"):
+            response = Path(token[1:])
+            if not response.is_absolute():
+                response = out_dir / response
+            expanded.extend(shlex.split(response.read_text()))
+        else:
+            expanded.append(token)
     (flags_dir / "link.json").write_text(
-        json.dumps({"command": link_lines[-1]}, indent=2) + "\n")
+        json.dumps({"command": shlex.join(expanded)}, indent=2) + "\n")
 
 
 def package_bundle(src_dir: Path, out_dir: Path, output_dir: Path,
@@ -184,12 +273,12 @@ def package_bundle(src_dir: Path, out_dir: Path, output_dir: Path,
 
     (output_dir / "lib").mkdir()
     for name in ("libwebrtc_bundle.a", "libc++.a", "libc++abi.a"):
-        path = find_one(out_dir, name)
+        path = find_largest(out_dir, name)
         if path is None:
             raise SystemExit(f"missing build output {name}")
-        shutil.copy2(path, output_dir / "lib" / name)
+        make_fat_archive(path, output_dir / "lib" / name, out_dir)
 
-    reference = find_one(out_dir, "libwebrtc.so")
+    reference = find_largest(out_dir, "libwebrtc.so")
     if reference is None:
         raise SystemExit("missing reference libwebrtc.so")
     (output_dir / "reference").mkdir()
