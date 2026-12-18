@@ -41,6 +41,49 @@ def run(command: list[str], cwd: Path | None = None):
     subprocess.run(command, cwd=str(cwd) if cwd else None, check=True)
 
 
+UNKNOWN_OPTION = re.compile(
+    r"(?:unknown argument|unknown warning option|unsupported option)"
+    r"[: ]+\s*'([^']+)'")
+
+
+def run_with_unknown_option_retry(command: list[str], cwd: Path | None = None):
+    """Run a clang command, dropping options this clang does not know.
+
+    Stage A records the full Chromium clang command line. Stage B may use a
+    different clang (for example the Ubuntu package), so options introduced in
+    a newer LLVM revision have to be removed instead of failing the build.
+    """
+    current = list(command)
+    for _ in range(64):
+        result = subprocess.run(
+            current, cwd=str(cwd) if cwd else None, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode == 0:
+            return
+        match = UNKNOWN_OPTION.search(result.stdout)
+        if not match:
+            print(result.stdout, flush=True)
+            raise subprocess.CalledProcessError(
+                result.returncode, current, output=result.stdout)
+        unsupported = match.group(1)
+        filtered = []
+        for argument in current:
+            if argument == unsupported:
+                # -mllvm and -Xclang take the option as the next argument.
+                if filtered and filtered[-1] in ("-mllvm", "-Xclang"):
+                    filtered.pop()
+                continue
+            filtered.append(argument)
+        if filtered == current:
+            print(result.stdout, flush=True)
+            raise subprocess.CalledProcessError(
+                result.returncode, current, output=result.stdout)
+        print(f"stage B: dropping unsupported clang option {unsupported}",
+              flush=True)
+        current = filtered
+    raise RuntimeError("too many unsupported clang options")
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -106,7 +149,7 @@ def rewrite_path(value: str, old_wrapper: str, new_wrapper: Path,
         candidate = os.path.normpath(os.path.join(old_out, value))
         if candidate != value:
             rewritten = rewrite_path(candidate, old_wrapper, new_wrapper,
-                                     old_src, "", bundle)
+                                     old_src, old_out, bundle)
             if rewritten != candidate:
                 return rewritten
         return value
@@ -121,7 +164,12 @@ def rewrite_path(value: str, old_wrapper: str, new_wrapper: Path,
             return str(bundle / "include" / "third_party" / first) + \
                 ("/" + suffix.split("/", 1)[1] if "/" in suffix else "")
     if old_out and value.startswith(old_out):
-        return str(bundle / "include" / "gen") + value[len(old_out):]
+        suffix = value[len(old_out):].lstrip("/")
+        if suffix == "gen":
+            return str(bundle / "include" / "gen")
+        if suffix.startswith("gen/"):
+            return str(bundle / "include" / "gen" / suffix[len("gen/"):])
+        return str(bundle / "include" / "gen" / suffix)
     if old_src and value.startswith(old_src):
         return str(bundle / "include" / "webrtc") + value[len(old_src):]
     return value
@@ -134,7 +182,8 @@ def rewrite_arguments(arguments: list[str], old_wrapper: str,
     for argument in arguments:
         prefix = ""
         value = argument
-        for candidate in ("-I", "-isystem", "-iquote", "-include"):
+        for candidate in ("-I", "-isystem", "-iquote", "-include",
+                          "--sysroot="):
             if value.startswith(candidate) and len(value) > len(candidate):
                 prefix = candidate
                 value = value[len(candidate):]
@@ -190,7 +239,8 @@ def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
         relative = source.relative_to(wrapper)
         output = obj_dir / (str(relative).replace("/", "_") + ".o")
         output.parent.mkdir(parents=True, exist_ok=True)
-        run(arguments + ["-c", str(source), "-o", str(output)])
+        run_with_unknown_option_retry(
+            arguments + ["-c", str(source), "-o", str(output)])
         objects.append(output)
     return objects
 
@@ -212,11 +262,25 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
         if argument == "-o":
             skip_next = True
             continue
-        if argument in ("-Wl,--version-script", "-Wl,--dynamic-list"):
+        if argument in ("-Wl,--version-script", "-Wl,--dynamic-list",
+                        "--sysroot"):
             skip_next = True
+            continue
+        if argument.startswith("--sysroot="):
+            continue
+        if argument == "-L":
+            skip_next = True
+            continue
+        if argument.startswith("-L"):
             continue
         if argument.startswith("-Wl,--version-script=") or \
                 argument.startswith("-Wl,--dynamic-list="):
+            continue
+        if argument.startswith("-Wl,--crel") or \
+                argument.startswith("-Wl,--allow-experimental-crel"):
+            continue
+        if argument.startswith("-Wl,-rpath-link,") or \
+                argument.startswith("-Wl,-rpath,"):
             continue
         if argument.endswith(".o") or argument.endswith(".a"):
             continue
@@ -230,7 +294,8 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
         str(bundle / "lib" / "libc++.a"),
         str(bundle / "lib" / "libc++abi.a"),
     ]
-    run(filtered + [str(item) for item in objects] +
+    run_with_unknown_option_retry(
+        filtered + [str(item) for item in objects] +
         ["-Wl,--start-group"] + bundle_libs + ["-Wl,--end-group"] +
         ["-o", str(output)])
 
