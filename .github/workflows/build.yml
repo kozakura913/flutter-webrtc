@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # Feature branches (the encoded relay PoC) are not merged into main yet, so
+  # allow running the same checks on demand. The dispatch dialog picks the
+  # branch; every job then builds that ref.
+  workflow_dispatch:
 
 jobs:
   dart-format-and-analyze-check:
