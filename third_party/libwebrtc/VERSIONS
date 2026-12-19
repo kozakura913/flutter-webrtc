@@ -1,6 +1,6 @@
 {
   "release_tag": "m150.7871.09-p5",
-  "artifact_tag": "m150.7871.09-p6",
+  "artifact_tag": "m150.7871.09-p7",
   "base_version": "m150.7871.09",
   "repositories": {
     "webrtc": {
@@ -47,7 +47,7 @@
     "sha256": ""
   },
   "patches": {
-    "01-receiver-encoded-frames.patch": "e45d3b692ed884344e3033c58733fd69227194cba7cd0e6971cc29ecf20b2735",
+    "01-receiver-encoded-frames.patch": "51466834a63706823b6e5611a9333874be14c36a313f1179449db56a13f8b692",
     "02-encoded-video-frame.patch": "9b84609b8f57e3e3e1812165da9c60811db193686cfb6c14586373f3553ff393",
     "03-passthrough-video-encoder.patch": "15bbad8a717adcf9e2ea01d4b3ea1296586a91d1ec398cd0219d6e071e7cce7b",
     "04-passthrough-audio-encoder.patch": "3fa437f5656f7700e5621c5c867ade45e698b03241ed29ccf3dfa671979634e7",

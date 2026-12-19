@@ -7,7 +7,9 @@ the two workflows apply the patches at build time.
 
 - `VERSIONS`: pinned commits, GN arguments, and patch hashes.
 - `patches/01-receiver-encoded-frames.patch`: exposes encoded video frames
-  from an `RTCRtpReceiver` without decoding them.
+  from an `RTCRtpReceiver` without decoding them. With no observer set it
+  forwards frames to the receiver's decoder, because WebRTC's
+  `SetFrameTransformer` does not accept nullptr.
 - `patches/02-encoded-video-frame.patch`: adds `RTCVideoFrame::CreateEncoded`
   and keeps encoded frames out of the video adapter.
 - `patches/03-passthrough-video-encoder.patch`: adds the switching H.264 and
