@@ -1,5 +1,6 @@
 #include "flutter_encoded_relay.h"
 
+#include "encoded_relay_policy.h"
 #include "task_runner.h"
 
 #include <algorithm>
@@ -506,18 +507,52 @@ class RelaySink {
         ++stats_.dropped;
         return;
       }
-      if (width <= 0 || height <= 0) {
-        // The sequence header travels with the key frame, so the resolution of
-        // the stream is known once one has been relayed.
-        width = known_width;
-        height = known_height;
+    }
+
+    if (width <= 0 || height <= 0) {
+      // Only a frame that carries its own parameter set reports a resolution in
+      // the RTP metadata (an H.264 SPS or an AV1 sequence header), so every
+      // delta frame arrives with 0x0. The stream is forwarded unchanged, so the
+      // size of the last relayed frame is the correct one; without the fallback
+      // CreateEncoded() fails and every delta frame is dropped.
+      width = known_width;
+      height = known_height;
+    }
+
+    if (relay_policy::ShouldWaitForKeyFrame(dropping_frames_, is_key_frame,
+                                            width, height, known_width,
+                                            known_height)) {
+      // The sender switched its stream parameters: the parameter sets of the
+      // new stream travel with the next key frame, so nothing from the new
+      // stream can be relayed before it.
+      dropping_frames_ = true;
+      if (!logged_resolution_change_) {
+        logged_resolution_change_ = true;
+        std::cerr << "[encoded relay " << relay_id_
+                  << "] stream parameters changed, dropping frames until the "
+                     "next key frame"
+                  << std::endl;
       }
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++stats_.dropped;
+      return;
+    }
+    if (dropping_frames_ && is_key_frame) {
+      dropping_frames_ = false;
+      logged_resolution_change_ = false;
     }
 
     scoped_refptr<RTCVideoFrame> frame = RTCVideoFrame::CreateEncoded(
         data, size, codec, width, height, is_key_frame,
         RTCVideoFrame::kVideoRotation_0);
     if (!frame.get()) {
+      if (!logged_create_failed_) {
+        logged_create_failed_ = true;
+        std::cerr << "[encoded relay " << relay_id_
+                  << "] no resolution for an incoming frame, dropping frames "
+                     "until the next key frame"
+                  << std::endl;
+      }
       std::lock_guard<std::mutex> lock(mutex_);
       ++stats_.dropped;
       return;
@@ -766,6 +801,14 @@ class RelaySink {
   bool seen_key_frame_ = false;
   bool logged_unsupported_codec_ = false;
   bool logged_large_audio_packet_ = false;
+  // Frames are skipped while the stream switched resolution without carrying
+  // its parameter sets yet; cleared by the next key frame. Reported once per
+  // episode so the drop counter can be read in the log.
+  bool dropping_frames_ = false;
+  bool logged_resolution_change_ = false;
+  // Reported once when CreateEncoded() first refuses a frame, so a stream that
+  // cannot be relayed at all is visible without one line per frame.
+  bool logged_create_failed_ = false;
   RelayStats stats_;
 };
 

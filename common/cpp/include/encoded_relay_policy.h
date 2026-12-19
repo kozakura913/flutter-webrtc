@@ -1,0 +1,48 @@
+#ifndef FLUTTER_ENCODED_RELAY_POLICY_HXX
+#define FLUTTER_ENCODED_RELAY_POLICY_HXX
+
+// Frame-forwarding decisions of the encoded relay that are worth keeping free
+// of libwebrtc and Flutter types so they can be unit tested on their own.
+
+namespace flutter_webrtc_plugin {
+namespace relay_policy {
+
+// Decides whether an incoming encoded video frame has to wait for a key frame
+// before it can be relayed.
+//
+// The relay rewrites only the frame metadata, so the bitstream it forwards has
+// to stay consistent with the resolution recorded on the frame: an H.264 delta
+// frame is decoded against the parameter sets of the key frame it belongs to,
+// and an AV1 OBU picture inherits the sequence header the same way. Once the
+// sender switches its stream parameters (OBS changing its output resolution),
+// frames from the new stream can only be forwarded together with the parameter
+// sets that describe them, which arrive with the next key frame.
+//
+// `width`/`height` are what the frame itself reports; only frames carrying
+// their own parameter set report one, so most delta frames arrive as 0x0.
+// `known_width`/`known_height` are the values of the last frame that was
+// relayed. `dropping` is the state left by the previous frame.
+//
+// Key frames always end the wait: they carry (or define the start of) the new
+// parameter set, even when their own size cannot be read back out of the
+// bitstream.
+inline bool ShouldWaitForKeyFrame(bool dropping,
+                                  bool is_key_frame,
+                                  int width,
+                                  int height,
+                                  int known_width,
+                                  int known_height) {
+  if (is_key_frame) return false;
+  if (dropping) return true;
+  const bool known = known_width > 0 && known_height > 0;
+  if (width > 0 && height > 0 && known &&
+      (width != known_width || height != known_height)) {
+    return true;
+  }
+  return false;
+}
+
+}  // namespace relay_policy
+}  // namespace flutter_webrtc_plugin
+
+#endif  // FLUTTER_ENCODED_RELAY_POLICY_HXX
