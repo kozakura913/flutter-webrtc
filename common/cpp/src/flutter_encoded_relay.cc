@@ -861,7 +861,7 @@ bool FlutterEncodedRelay::HandleEncodedRelayMethodCall(
   if (name == "createEncodedRelay") {
     CreateEncodedRelay(params, std::move(result));
   } else if (name == "encodedRelayGetStats") {
-    GetStats(params, std::move(result));
+    EncodedRelayGetStats(params, std::move(result));
   } else if (name == "encodedRelayRequestKeyFrame") {
     RequestKeyFrame(params, std::move(result));
   } else if (name == "disposeEncodedRelay") {
@@ -986,7 +986,7 @@ void FlutterEncodedRelay::CreateEncodedRelay(
 #endif
 }
 
-void FlutterEncodedRelay::GetStats(
+void FlutterEncodedRelay::EncodedRelayGetStats(
     const EncodableMap& params,
     std::unique_ptr<MethodResultProxy> result) {
 #if defined(FLUTTER_WEBRTC_ENCODED_RELAY)

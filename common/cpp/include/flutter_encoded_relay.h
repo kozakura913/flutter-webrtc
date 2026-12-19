@@ -67,8 +67,11 @@ class FlutterEncodedRelay {
 
   void CreateEncodedRelay(const EncodableMap& params,
                           std::unique_ptr<MethodResultProxy> result);
-  void GetStats(const EncodableMap& params,
-                std::unique_ptr<MethodResultProxy> result);
+  // Named away from GetStats: FlutterWebRTC inherits this class alongside
+  // FlutterPeerConnection, whose own GetStats makes an unqualified call
+  // ambiguous in flutter_webrtc.cc.
+  void EncodedRelayGetStats(const EncodableMap& params,
+                            std::unique_ptr<MethodResultProxy> result);
   void RequestKeyFrame(const EncodableMap& params,
                        std::unique_ptr<MethodResultProxy> result);
   void DisposeRelayMethod(const EncodableMap& params,
