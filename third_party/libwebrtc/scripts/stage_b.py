@@ -229,8 +229,8 @@ def wrapper_sources(wrapper: Path, flags: dict) -> list[Path]:
     return [wrapper / name for name in names if (wrapper / name).is_file()]
 
 
-def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
-                    obj_dir: Path) -> list[Path]:
+def compile_arguments(wrapper: Path, bundle: Path, flags: dict) -> list[str]:
+    """Return the recorded clang arguments, ready to compile one source."""
     record = flags["record"]
     command = record["command"]
     arguments = shlex.split(command)
@@ -261,9 +261,55 @@ def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
             index = arguments.index(option)
             arguments.pop(index + 1)
             arguments.pop(index)
+    return arguments
+
+
+def prune_unknown_options(arguments: list[str], probe_source: Path) -> list[str]:
+    """Drop options this clang does not know, without compiling for each one.
+
+    The recorded command line comes from Chromium's clang. Stage B may use a
+    different clang, so options that revision does not know have to go. Finding
+    them with the retry loop in run_with_unknown_option_retry costs a full
+    compile per option; a syntax-only pass over one source finds them cheaply.
+    Unknown-option messages are the only thing handled here: a real compile
+    error leaves the arguments untouched so the normal path reports it.
+    """
+    current = list(arguments)
+    for _ in range(64):
+        result = subprocess.run(
+            current + ["-fsyntax-only", "-MF", os.devnull, str(probe_source)],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode == 0:
+            return current
+        match = UNKNOWN_OPTION.search(result.stdout)
+        if not match:
+            return current
+        unsupported = match.group(1)
+        filtered = []
+        for argument in current:
+            if argument == unsupported:
+                # -mllvm and -Xclang take the option as the next argument.
+                if filtered and filtered[-1] in ("-mllvm", "-Xclang"):
+                    filtered.pop()
+                continue
+            filtered.append(argument)
+        if filtered == current:
+            return current
+        print(f"stage B: dropping unsupported clang option {unsupported}",
+              flush=True)
+        current = filtered
+    return current
+
+
+def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
+                    obj_dir: Path) -> list[Path]:
+    arguments = compile_arguments(wrapper, bundle, flags)
+    sources = wrapper_sources(wrapper, flags)
+    if sources:
+        arguments = prune_unknown_options(arguments, sources[0])
 
     objects = []
-    for source in wrapper_sources(wrapper, flags):
+    for source in sources:
         relative = source.relative_to(wrapper)
         output = obj_dir / (str(relative).replace("/", "_") + ".o")
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -274,7 +320,13 @@ def compile_wrapper(wrapper: Path, bundle: Path, flags: dict,
 
 
 def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
-                 link_flags: dict, objects: list[Path], output: Path):
+                 link_flags: dict, objects: list[Path], output: Path,
+                 shared: bool = True):
+    """Link ``objects`` against the bundle.
+
+    With ``shared`` false the result is a plain executable, which is what the
+    native tests under third_party/libwebrtc/tests use.
+    """
     arguments = shlex.split(link_flags["command"])
     arguments[0] = os.environ.get("CXX", "clang++")
     arguments = rewrite_arguments(arguments, compile_flags["source_root"],
@@ -311,6 +363,9 @@ def link_wrapper(wrapper: Path, bundle: Path, compile_flags: dict,
             continue
         if argument == "-L":
             skip_next = True
+            continue
+        if not shared and (argument == "-shared" or
+                           argument.startswith("-Wl,-soname=")):
             continue
         if argument.startswith("-L"):
             continue

@@ -26,6 +26,12 @@ the two workflows apply the patches at build time.
   links against the sysroot libraries shipped in the bundle, so the result
   keeps stage A's glibc baseline instead of the build host's.
 - `scripts/verify.py`: compares exported symbols with the reference build.
+- `scripts/relay_detach_test.py`: builds and runs the native tests in `tests/`
+  against a bundle. They check how the receiver wrapper detaches the encoded
+  frame observer: it must never pass nullptr to `SetFrameTransformer`, and with
+  no observer set every frame has to come back through the callback the
+  receiver registered. `tests/relay_detach_contract_test.cc` also builds
+  against the pre-fix patch, where it fails.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
 `artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent).
