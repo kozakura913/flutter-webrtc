@@ -83,7 +83,11 @@ class FlutterEncodedRelay {
   void DisposeRelay(const std::string& relay_id, bool notify);
   void DisposeAll();
 
-  FlutterWebRTCBase* base_;
+  // base_ is referenced only from the FLUTTER_WEBRTC_ENCODED_RELAY methods.
+  // The members must stay declared in both builds so the class layout matches
+  // across targets; maybe_unused keeps clang's -Wunused-private-field quiet
+  // for the stub build (embedded targets ship the option off).
+  [[maybe_unused]] FlutterWebRTCBase* base_;
   std::mutex mutex_;
   std::map<std::string, std::shared_ptr<RelayState>> relays_;
 };

@@ -19,6 +19,9 @@ add_definitions(-DFLUTTER_ELINUX)
 
 # The encoded relay is enabled on the desktop Linux build. The embedded Linux
 # target keeps it off by default because the PoC only covers Linux x64 desktop.
+# The relay needs the patched _linux libwebrtc release; embedded targets
+# resolve the common upstream release instead (see libwebrtc_resolve_paths in
+# third_party/libwebrtc_version.cmake).
 option(FLUTTER_WEBRTC_ENCODED_RELAY
   "Enable the H.264 encoded relay (requires the patched libwebrtc)" OFF)
 
@@ -36,6 +39,10 @@ add_library(${PLUGIN_NAME} SHARED
   "../common/cpp/src/flutter_webrtc.cc"
   "../common/cpp/src/flutter_webrtc_base.cc"
   "../common/cpp/src/flutter_common.cc"
+  # FlutterWebRTCBase always instantiates RemoteAudioRnnoiseEngine; without
+  # HAVE_MV_RNNOISE the file compiles to its no-op fallback, but it still has
+  # to be compiled or the plugin does not link.
+  "../common/cpp/src/remote_audio_rnnoise_engine.cc"
   "../linux/loopback_capturer_factory.cc"
   "flutter_webrtc_plugin.cc"
 )

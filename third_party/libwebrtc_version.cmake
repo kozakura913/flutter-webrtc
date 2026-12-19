@@ -7,6 +7,11 @@
 #   download_url[_linux|_windows]
 #   sha256[_linux|_windows]
 #
+# The overrides apply to flutter desktop builds. flutter-elinux targets
+# (FLUTTER_TARGET_PLATFORM=elinux-*) always resolve through the common keys:
+# the patched _linux release is a Linux x64 desktop build and is not meant
+# for embedded devices.
+#
 # Keeping the version in the cache and extraction paths means changing the
 # manifest downloads a fresh archive instead of reusing an older one.
 #
@@ -46,26 +51,38 @@ function(libwebrtc_resolve_paths third_party_dir)
   if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     set(_suffix windows)
     set(_os win)
+    set(_per_os_override TRUE)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_suffix linux)
     set(_os linux)
+    # flutter-elinux passes FLUTTER_TARGET_PLATFORM=elinux-<arch>. The patched
+    # _linux release is a Linux x64 desktop build: its libwebrtc.so links the
+    # desktop device stack (X11, gbm) and only exists for x64. Embedded
+    # targets keep the common upstream release, which matches the encoded
+    # relay being disabled there (see the FLUTTER_WEBRTC_ENCODED_RELAY option
+    # in elinux/CMakeLists.txt).
+    set(_per_os_override TRUE)
+    if(DEFINED FLUTTER_TARGET_PLATFORM AND
+       FLUTTER_TARGET_PLATFORM MATCHES "^elinux")
+      set(_per_os_override FALSE)
+    endif()
   else()
     message(FATAL_ERROR
       "libwebrtc: unsupported target OS '${CMAKE_SYSTEM_NAME}'")
   endif()
 
   set(_version "${_ini_value_binary_version}")
-  if(NOT "${_ini_value_binary_version_${_suffix}}" STREQUAL "")
+  if(_per_os_override AND NOT "${_ini_value_binary_version_${_suffix}}" STREQUAL "")
     set(_version "${_ini_value_binary_version_${_suffix}}")
   endif()
 
   set(_url "${_ini_value_download_url}")
-  if(NOT "${_ini_value_download_url_${_suffix}}" STREQUAL "")
+  if(_per_os_override AND NOT "${_ini_value_download_url_${_suffix}}" STREQUAL "")
     set(_url "${_ini_value_download_url_${_suffix}}")
   endif()
 
   set(_sha256 "${_ini_value_sha256}")
-  if(NOT "${_ini_value_sha256_${_suffix}}" STREQUAL "")
+  if(_per_os_override AND NOT "${_ini_value_sha256_${_suffix}}" STREQUAL "")
     set(_sha256 "${_ini_value_sha256_${_suffix}}")
   endif()
 

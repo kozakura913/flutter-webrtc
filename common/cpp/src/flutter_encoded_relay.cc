@@ -33,15 +33,20 @@ namespace flutter_webrtc_plugin {
 
 namespace {
 
-constexpr char kEncodedRelaySourcePrefix[] = "whip-relay:";
-constexpr char kEncodedRelayEventPrefix[] =
-    "FlutterWebRTC/encodedRelayEvent";
-
 bool IsEncodedRelayMethodName(const std::string& name) {
   return name == "createEncodedRelay" || name == "encodedRelayGetStats" ||
          name == "encodedRelayRequestKeyFrame" ||
          name == "disposeEncodedRelay";
 }
+
+// The remaining helpers are used only by the guarded implementation below.
+// Keeping them unguarded would make the stub build (the option is off on
+// embedded targets) fail -Werror's unused-function checks.
+#if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
+
+constexpr char kEncodedRelaySourcePrefix[] = "whip-relay:";
+constexpr char kEncodedRelayEventPrefix[] =
+    "FlutterWebRTC/encodedRelayEvent";
 
 std::string Lowercase(std::string value) {
   std::transform(value.begin(), value.end(), value.begin(),
@@ -59,6 +64,8 @@ bool WantsAudio(const EncodableMap& constraints) {
   }
   return TypeIs<EncodableMap>(audio_it->second);
 }
+
+#endif  // FLUTTER_WEBRTC_ENCODED_RELAY
 
 }  // namespace
 
