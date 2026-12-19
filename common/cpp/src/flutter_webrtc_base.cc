@@ -110,6 +110,10 @@ std::string FlutterWebRTCBase::GenerateUUID() {
 
 RTCPeerConnection* FlutterWebRTCBase::PeerConnectionForId(
     const std::string& id) {
+  if (disposed_peer_connections_.count(id) != 0) {
+    return nullptr;
+  }
+
   auto it = peerconnections_.find(id);
 
   if (it != peerconnections_.end())
@@ -118,7 +122,12 @@ RTCPeerConnection* FlutterWebRTCBase::PeerConnectionForId(
   return nullptr;
 }
 
+void FlutterWebRTCBase::MarkPeerConnectionDisposed(const std::string& id) {
+  disposed_peer_connections_.insert(id);
+}
+
 void FlutterWebRTCBase::RemovePeerConnectionForId(const std::string& id) {
+  disposed_peer_connections_.erase(id);
   auto it = peerconnections_.find(id);
   if (it != peerconnections_.end())
     peerconnections_.erase(it);

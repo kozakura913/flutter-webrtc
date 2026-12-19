@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 #include "libwebrtc.h"
@@ -95,6 +96,14 @@ class FlutterWebRTCBase {
   std::string GenerateUUID();
 
   RTCPeerConnection* PeerConnectionForId(const std::string& id);
+
+  // Marks a peer connection id as disposed. `peerConnectionDispose` keeps the
+  // entry in `peerconnections_` so that a later `peerConnectionClose` does not
+  // fail, but the wrapper has already closed and released its native
+  // connection. Resolving such an id again hands every other method handler a
+  // wrapper that no longer has a connection to work with. Disposed ids resolve
+  // to nullptr instead, which the handlers already report as an error.
+  void MarkPeerConnectionDisposed(const std::string& id);
 
   void RemovePeerConnectionForId(const std::string& id);
 
@@ -184,6 +193,13 @@ class FlutterWebRTCBase {
 
   std::map<std::string, scoped_refptr<libwebrtc::KeyProvider>> key_providers_;
   std::map<std::string, scoped_refptr<RTCPeerConnection>> peerconnections_;
+  // Ids whose peer connection was disposed. `peerConnectionDispose` keeps the
+  // map entry so that a later `peerConnectionClose` still finds it, but the
+  // wrapper has already closed and released its native connection; handing that
+  // wrapper to any other method works on a released connection. Disposed ids
+  // resolve to nullptr instead, which every method handler already reports as
+  // an error.
+  std::set<std::string> disposed_peer_connections_;
   std::map<std::string, scoped_refptr<RTCMediaStream>> local_streams_;
   std::map<std::string, scoped_refptr<RTCMediaTrack>> local_tracks_;
   std::map<std::string, scoped_refptr<RTCVideoCapturer>> video_capturers_;
