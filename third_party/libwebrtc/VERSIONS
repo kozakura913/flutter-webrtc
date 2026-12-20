@@ -48,8 +48,8 @@
   },
   "patches": {
     "01-receiver-encoded-frames.patch": "51466834a63706823b6e5611a9333874be14c36a313f1179449db56a13f8b692",
-    "02-encoded-video-frame.patch": "80ea94d0115dc49545915291945249aa540bee9bded5f33900a389a6e7f7d687",
-    "03-passthrough-video-encoder.patch": "2cef840f54b78eee04cd128c1a804b7fd0ffd14e194e04b048bbf26014dfc790",
+    "02-encoded-video-frame.patch": "dc6b6c654c75ab06f2b3aee34f8ac43376f1890f2901f76e98733b34ba2aeb4b",
+    "03-passthrough-video-encoder.patch": "659f415a815ba6771a7037134189ae015f437795bbd7ee9428039a501d116b2d",
     "04-passthrough-audio-encoder.patch": "3fa437f5656f7700e5621c5c867ade45e698b03241ed29ccf3dfa671979634e7",
     "core/add-webrtc-bundle-target.patch": "fe0320aab993a542e6d4a43de2575c26f11e9cfed0298eeb514ebf6d419e9620"
   }

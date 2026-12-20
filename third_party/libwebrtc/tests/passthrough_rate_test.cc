@@ -68,11 +68,16 @@ constexpr int64_t kBaseNtpMs = 1000000;
 
 webrtc::VideoFrame MakeFrameWith(int index,
                                  bool is_key_frame,
-                                 int64_t ntp_time_ms) {
+                                 int64_t ntp_time_ms,
+                                 int* key_frame_requests = nullptr) {
   webrtc::scoped_refptr<libwebrtc::EncodedVideoFrameBuffer> buffer =
       webrtc::make_ref_counted<libwebrtc::EncodedVideoFrameBuffer>(
           std::vector<uint8_t>(2000, static_cast<uint8_t>(index)),
           libwebrtc::RTCEncodedVideoCodec::kH264, 1920, 1080, is_key_frame);
+  if (key_frame_requests) {
+    buffer->SetKeyFrameRequestCallback(
+        [key_frame_requests]() { ++*key_frame_requests; });
+  }
   return webrtc::VideoFrame::Builder()
       .set_video_frame_buffer(buffer)
       .set_timestamp_us(static_cast<int64_t>(index) * 33333)
@@ -141,12 +146,19 @@ int main() {
     callback.dropped = 0;
     const std::vector<webrtc::VideoFrameType> key_request = {
         webrtc::VideoFrameType::kVideoFrameKey};
-    const webrtc::VideoFrame delta =
-        MakeFrameWith(41, /*is_key_frame=*/false, kBaseNtpMs + 41 * 33);
+    int key_frame_requests = 0;
+    const webrtc::VideoFrame delta = MakeFrameWith(
+        41, /*is_key_frame=*/false, kBaseNtpMs + 41 * 33, &key_frame_requests);
     Check(encoder.Encode(delta, &key_request) == WEBRTC_VIDEO_CODEC_OK,
           "key frame request on a delta returns OK");
     Check(callback.encoded == 0,
           "delta frame after a key frame request is not emitted");
+    Check(key_frame_requests == 1,
+          "key frame request reaches the frame callback");
+    Check(encoder.Encode(delta, &key_request) == WEBRTC_VIDEO_CODEC_OK,
+          "repeated key frame request on a delta returns OK");
+    Check(key_frame_requests == 1,
+          "key frame request is not repeated while waiting");
     const webrtc::VideoFrame key =
         MakeFrameWith(42, /*is_key_frame=*/true, kBaseNtpMs + 42 * 33);
     Check(encoder.Encode(key, nullptr) == WEBRTC_VIDEO_CODEC_OK,
@@ -186,11 +198,14 @@ int main() {
     callback.dropped = 0;
     callback.fail_next = true;
     const int64_t error_ntp = kBaseNtpMs + 2100;
-    const webrtc::VideoFrame key =
-        MakeFrameWith(47, /*is_key_frame=*/true, error_ntp);
+    int key_frame_requests = 0;
+    const webrtc::VideoFrame key = MakeFrameWith(
+        47, /*is_key_frame=*/true, error_ntp, &key_frame_requests);
     Check(encoder.Encode(key, nullptr) == WEBRTC_VIDEO_CODEC_ERROR,
           "OnEncodedImage error is returned");
     Check(callback.encoded == 0, "failed frame is not counted");
+    Check(key_frame_requests == 1,
+          "OnEncodedImage error requests a key frame");
     const webrtc::VideoFrame delta =
         MakeFrameWith(48, /*is_key_frame=*/false, error_ntp + 33);
     Check(encoder.Encode(delta, nullptr) == WEBRTC_VIDEO_CODEC_OK,
@@ -203,6 +218,33 @@ int main() {
           "key frame after OnEncodedImage error returns OK");
     Check(callback.encoded == 1,
           "key frame after OnEncodedImage error is emitted");
+  }
+
+  {
+    // A new encoder starts waiting for a key frame; the first delta with a
+    // key frame request must still reach the sender's callback.
+    libwebrtc::PassthroughVideoEncoder fresh_encoder(
+        nullptr, webrtc::kVideoCodecH264);
+    RecordingCallback fresh_callback;
+    Check(fresh_encoder.RegisterEncodeCompleteCallback(&fresh_callback) ==
+              WEBRTC_VIDEO_CODEC_OK,
+          "fresh encoder registers callback");
+    const std::vector<webrtc::VideoFrameType> key_request = {
+        webrtc::VideoFrameType::kVideoFrameKey};
+    int key_frame_requests = 0;
+    const webrtc::VideoFrame delta = MakeFrameWith(
+        0, /*is_key_frame=*/false, kBaseNtpMs, &key_frame_requests);
+    Check(fresh_encoder.Encode(delta, &key_request) == WEBRTC_VIDEO_CODEC_OK,
+          "initial delta with key frame request returns OK");
+    Check(fresh_callback.encoded == 0,
+          "initial delta is not emitted while waiting for a key frame");
+    Check(key_frame_requests == 1,
+          "initial wait requests a key frame from the sender");
+    const webrtc::VideoFrame key =
+        MakeFrameWith(1, /*is_key_frame=*/true, kBaseNtpMs + 33);
+    Check(fresh_encoder.Encode(key, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "initial key frame returns OK");
+    Check(fresh_callback.encoded == 1, "initial key frame is emitted");
   }
 
   return failures == 0 ? 0 : 1;

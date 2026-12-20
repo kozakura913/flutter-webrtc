@@ -21,7 +21,8 @@ the two workflows apply the patches at build time.
   `CheckScalabilityModeValues()` validates every `SetParameters()` carrying a
   mode against the negotiated codec and refuses modes that are not advertised.
   Delta frames are held until a key frame after a key frame request, a large
-  timestamp gap, or a failed `OnEncodedImage` call.
+  timestamp gap, or a failed `OnEncodedImage` call; when the wait starts, the
+  encoder asks the sender for a key frame through the frame callback.
 - `patches/04-passthrough-audio-encoder.patch`: adds the Opus passthrough
   encoder and factory wrapper. Relayed Opus packets travel through the local
   audio source as PCM carriers (see `include/rtc_passthrough_audio.h`), so they

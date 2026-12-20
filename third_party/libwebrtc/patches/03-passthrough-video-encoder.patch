@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..4799ed7
+index 0000000..8ba5205
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,416 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -133,6 +133,7 @@ index 0000000..4799ed7
 +  codec_settings_ = *codec_settings;
 +  encoder_settings_ = settings;
 +  wait_for_keyframe_ = true;
++  key_frame_request_sent_ = false;
 +  last_frame_ntp_ms_ = -1;
 +  logged_wait_for_keyframe_ = false;
 +  return WEBRTC_VIDEO_CODEC_OK;
@@ -214,21 +215,28 @@ index 0000000..4799ed7
 +  }
 +
 +  const int64_t ntp_time_ms = frame.ntp_time_ms();
-+  if (ntp_time_ms > 0 && last_frame_ntp_ms_ > 0 &&
-+      ntp_time_ms - last_frame_ntp_ms_ > 500) {
-+    // The sender's timeline jumped, which means VideoStreamEncoder paused or
-+    // dropped frames before they reached this encoder. Forwarding the next
-+    // delta would reference a frame that was never sent.
-+    wait_for_keyframe_ = true;
-+  }
++  const bool ntp_gap = ntp_time_ms > 0 && last_frame_ntp_ms_ > 0 &&
++                       ntp_time_ms - last_frame_ntp_ms_ > 500;
 +  if (ntp_time_ms > 0) {
 +    last_frame_ntp_ms_ = ntp_time_ms;
 +  }
 +
 +  if (is_key_frame) {
 +    wait_for_keyframe_ = false;
-+  } else if (key_frame_requested) {
-+    wait_for_keyframe_ = true;
++    key_frame_request_sent_ = false;
++  } else {
++    if (!wait_for_keyframe_ && (key_frame_requested || ntp_gap)) {
++      // A key frame request or a jump in the sender's timeline means a frame
++      // was dropped or the stream paused before this encoder. Forwarding the
++      // next delta would reference a frame that was never sent.
++      wait_for_keyframe_ = true;
++    }
++    if (wait_for_keyframe_ && !key_frame_request_sent_) {
++      // Ask the sender for a key frame once per wait episode, including the
++      // initial wait after InitEncode.
++      key_frame_request_sent_ = true;
++      encoded.RequestKeyFrame();
++    }
 +  }
 +  if (wait_for_keyframe_ && !is_key_frame) {
 +    if (!logged_wait_for_keyframe_) {
@@ -290,8 +298,14 @@ index 0000000..4799ed7
 +      callback_->OnEncodedImage(image, &codec_info);
 +  if (result.error != webrtc::EncodedImageCallback::Result::OK) {
 +    // The frame was not sent. Hold deltas until a key frame can restart the
-+    // stream without broken references.
-+    wait_for_keyframe_ = true;
++    // stream without broken references, and ask the sender for one once.
++    if (!wait_for_keyframe_) {
++      wait_for_keyframe_ = true;
++    }
++    if (!key_frame_request_sent_) {
++      key_frame_request_sent_ = true;
++      encoded.RequestKeyFrame();
++    }
 +    return WEBRTC_VIDEO_CODEC_ERROR;
 +  }
 +  return WEBRTC_VIDEO_CODEC_OK;
@@ -421,10 +435,10 @@ index 0000000..4799ed7
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_video_encoder.h b/src/passthrough_video_encoder.h
 new file mode 100644
-index 0000000..1980931
+index 0000000..915566e
 --- /dev/null
 +++ b/src/passthrough_video_encoder.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +
@@ -488,6 +502,7 @@ index 0000000..1980931
 +  // until the sender produces a key frame, so the receiver never sees a
 +  // broken reference chain.
 +  bool wait_for_keyframe_ = true;
++  bool key_frame_request_sent_ = false;
 +  int64_t last_frame_ntp_ms_ = -1;
 +  bool logged_wait_for_keyframe_ = false;
 +

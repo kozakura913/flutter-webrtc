@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -430,18 +431,20 @@ int OpusPacketSamples(const uint8_t* data, size_t size) {
 // mutex. Stop() detaches the sources before the relay is freed; a callback that
 // already copied a source reference is harmless because it checks `stopped_`
 // again before pushing a frame.
-class RelaySink {
+class RelaySink : public std::enable_shared_from_this<RelaySink> {
  public:
   RelaySink(const std::string& relay_id,
             scoped_refptr<RTCVideoSource> video_source,
             scoped_refptr<RTCAudioSource> audio_source,
             std::shared_ptr<EventChannelProxy> event_channel,
-            TaskRunner* task_runner)
+            TaskRunner* task_runner,
+            std::function<void()> key_frame_requester)
       : relay_id_(relay_id),
         video_source_(std::move(video_source)),
         audio_source_(std::move(audio_source)),
         event_channel_(std::move(event_channel)),
-        task_runner_(task_runner) {
+        task_runner_(task_runner),
+        key_frame_requester_(std::move(key_frame_requester)) {
     if (audio_source_.get()) {
       audio_thread_ = std::thread([this]() { AudioLoop(); });
     }
@@ -570,6 +573,11 @@ class RelaySink {
       ++stats_.dropped;
       return;
     }
+    frame->SetKeyFrameRequestCallback([weak = weak_from_this()]() {
+      if (auto self = weak.lock()) {
+        self->RequestKeyFrame();
+      }
+    });
 
     const int frame_width = frame->width();
     const int frame_height = frame->height();
@@ -705,6 +713,20 @@ class RelaySink {
     logged_resolution_change_ = false;
   }
 
+  void RequestKeyFrame() {
+    std::function<void()> requester;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopped_) {
+        return;
+      }
+      requester = key_frame_requester_;
+    }
+    if (requester) {
+      requester();
+    }
+  }
+
   void Stop(bool notify) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -714,6 +736,7 @@ class RelaySink {
       stopped_ = true;
       video_source_ = nullptr;
       audio_source_ = nullptr;
+      key_frame_requester_ = nullptr;
       audio_units_.clear();
     }
     audio_cv_.notify_all();
@@ -810,6 +833,7 @@ class RelaySink {
   scoped_refptr<RTCAudioSource> audio_source_;
   std::shared_ptr<EventChannelProxy> event_channel_;
   TaskRunner* task_runner_;
+  std::function<void()> key_frame_requester_;
 
   std::mutex mutex_;
   std::condition_variable audio_cv_;
@@ -1015,7 +1039,8 @@ void FlutterEncodedRelay::CreateEncodedRelay(
   }
 
   std::shared_ptr<RelaySink> sink = std::make_shared<RelaySink>(
-      relay_id, source, audio_source, event_channel, base_->task_runner_);
+      relay_id, source, audio_source, event_channel, base_->task_runner_,
+      [receiver]() { receiver->RequestKeyFrame(); });
   scoped_refptr<EncodedRelayFrameObserver> observer(
       new RefCountedObject<EncodedRelayFrameObserver>(sink));
 
