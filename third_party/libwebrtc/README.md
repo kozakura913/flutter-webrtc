@@ -10,7 +10,10 @@ the two workflows apply the patches at build time.
   forwards frames to the receiver's decoder, because WebRTC's
   `SetFrameTransformer` does not accept nullptr.
 - `patches/02-encoded-video-frame.patch`: adds `RTCVideoFrame::CreateEncoded`
-  and keeps encoded frames out of the video adapter.
+  and keeps encoded frames out of the video adapter. The sender's RTP
+  timestamp travels on the frame, and the custom video source derives a
+  strictly increasing `ntp_time_ms` from it so frames arriving in the same
+  millisecond are not dropped by `VideoStreamEncoder`.
 - `patches/03-passthrough-video-encoder.patch`: adds the switching H.264 and
   AV1 passthrough encoder and factory wrapper. AV1 is limited to L1T1 and needs
   the frame dependency structure the patch attaches to key frames. The added

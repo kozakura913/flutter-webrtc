@@ -461,8 +461,6 @@ class RelaySink {
                            int width,
                            int height,
                            uint32_t rtp_timestamp) {
-    (void)rtp_timestamp;
-
     scoped_refptr<RTCVideoSource> source;
     int known_width = 0;
     int known_height = 0;
@@ -551,7 +549,7 @@ class RelaySink {
 
     scoped_refptr<RTCVideoFrame> frame = RTCVideoFrame::CreateEncoded(
         data, size, codec, width, height, is_key_frame,
-        RTCVideoFrame::kVideoRotation_0);
+        RTCVideoFrame::kVideoRotation_0, rtp_timestamp);
     if (!frame.get()) {
       if (!logged_create_failed_) {
         logged_create_failed_ = true;

@@ -13,7 +13,7 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..1956ad8
+index 0000000..9e51a35
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
 @@ -0,0 +1,360 @@
@@ -217,7 +217,7 @@ index 0000000..1956ad8
 +                                  : webrtc::VideoFrameType::kVideoFrameDelta);
 +  image.SetRtpTimestamp(frame.rtp_timestamp());
 +  image.capture_time_ms_ = frame.timestamp_us() / 1000;
-+  image.ntp_time_ms_ = frame.timestamp_us() / 1000;
++  image.ntp_time_ms_ = frame.ntp_time_ms();
 +  image.rotation_ = frame.rotation();
 +  image.SetSimulcastIndex(0);
 +  image.set_end_of_temporal_unit(true);
@@ -478,7 +478,7 @@ index cf524b6..f268d9d 100644
 +++ b/src/rtc_peerconnection_factory_impl.cc
 @@ -1,5 +1,7 @@
  #include "rtc_peerconnection_factory_impl.h"
- 
+
 +#include "passthrough_video_encoder.h"
 +
  #include "api/audio_codecs/builtin_audio_decoder_factory.h"
@@ -486,7 +486,7 @@ index cf524b6..f268d9d 100644
  #include "api/audio/create_audio_device_module.h"
 @@ -94,19 +96,31 @@ bool RTCPeerConnectionFactoryImpl::Initialize() {
    }
- 
+
    if (!rtc_peerconnection_factory_) {
 +    std::unique_ptr<webrtc::VideoEncoderFactory> video_encoder_factory;
 +#if defined(USE_INTEL_MEDIA_SDK)
