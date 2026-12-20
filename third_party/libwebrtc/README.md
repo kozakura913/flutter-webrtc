@@ -13,7 +13,10 @@ the two workflows apply the patches at build time.
   and keeps encoded frames out of the video adapter.
 - `patches/03-passthrough-video-encoder.patch`: adds the switching H.264 and
   AV1 passthrough encoder and factory wrapper. AV1 is limited to L1T1 and needs
-  the frame dependency structure the patch attaches to key frames.
+  the frame dependency structure the patch attaches to key frames. The added
+  AV1 format advertises L1T1 in its `scalability_modes`, because
+  `CheckScalabilityModeValues()` validates every `SetParameters()` carrying a
+  mode against the negotiated codec and refuses modes that are not advertised.
 - `patches/04-passthrough-audio-encoder.patch`: adds the Opus passthrough
   encoder and factory wrapper. Relayed Opus packets travel through the local
   audio source as PCM carriers (see `include/rtc_passthrough_audio.h`), so they
@@ -31,6 +34,10 @@ the two workflows apply the patches at build time.
   no observer set every frame has to come back through the callback the
   receiver registered. `tests/relay_detach_contract_test.cc` also builds
   against the pre-fix patch, where it fails.
+  `tests/av1_scalability_mode_test.cc` checks the AV1 scalability contract:
+  the format advertises L1T1, `QueryCodecSupport()` accepts L1T1 and refuses
+  L1T2/L1T3, and `CheckScalabilityModeValues()` accepts what the encoder can
+  forward.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
 `artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent).

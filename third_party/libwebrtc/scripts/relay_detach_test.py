@@ -43,6 +43,7 @@ TESTS = {
     "contract": LIBWEBRTC_DIR / "tests" / "relay_detach_contract_test.cc",
     "passthrough": LIBWEBRTC_DIR / "tests" / "relay_detach_passthrough_test.cc",
     "passthrough-rate": LIBWEBRTC_DIR / "tests" / "passthrough_rate_test.cc",
+    "av1-scalability": LIBWEBRTC_DIR / "tests" / "av1_scalability_mode_test.cc",
 }
 
 

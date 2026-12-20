@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..8d56245
+index 0000000..1956ad8
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,360 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -318,7 +318,15 @@ index 0000000..8d56245
 +                                           {"level-asymmetry-allowed", "1"}});
 +  }
 +  if (!HasFormat(formats, IsAv1)) {
-+    formats.push_back(webrtc::SdpVideoFormat::AV1Profile0());
++    webrtc::SdpVideoFormat av1 = webrtc::SdpVideoFormat::AV1Profile0();
++    // The list is not decoration: `CheckScalabilityModeValues()` in
++    // media/base/media_engine.cc rejects every `RTCRtpSender::SetParameters()`
++    // that carries a `scalabilityMode` missing from the negotiated codec, and a
++    // format built by `SdpVideoFormat::AV1Profile0()` has an empty list. So an
++    // advertised AV1 stream could never be switched to L1T1 from the API, even
++    // though that is the only mode the relay can forward.
++    av1.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
++    formats.push_back(av1);
 +  }
 +  return formats;
 +}
@@ -335,6 +343,12 @@ index 0000000..8d56245
 +    std::optional<webrtc::Resolution> resolution) const {
 +  const CodecSupport delegate_support =
 +      delegate_->QueryCodecSupport(format, scalability_mode, resolution);
++  // The encoder itself only forwards one spatial and one temporal layer, so
++  // anything but L1T1 stays unsupported here even though the format above
++  // advertises L1T1. `FallbackToDefaultScalabilityModeIfNotSupported()` in
++  // media/engine/webrtc_video_engine.cc consults this method and rewrites an
++  // unsupported mode to L1T1, so a publisher that keeps its L1T3 encoding still
++  // reaches `InitEncode()` with L1T1.
 +  const bool passthrough_scalable =
 +      !scalability_mode.has_value() || *scalability_mode == "L1T1";
 +  if (delegate_support.is_supported ||
