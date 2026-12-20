@@ -43,6 +43,10 @@ class RecordingCallback : public webrtc::EncodedImageCallback {
       const webrtc::EncodedImage& encoded_image,
       const webrtc::CodecSpecificInfo* codec_specific_info) override {
     (void)codec_specific_info;
+    if (fail_next) {
+      fail_next = false;
+      return Result(Result::ERROR_SEND_FAILED);
+    }
     ++encoded;
     last_size = encoded_image.size();
     return Result(Result::OK);
@@ -57,10 +61,14 @@ class RecordingCallback : public webrtc::EncodedImageCallback {
   int encoded = 0;
   int dropped = 0;
   size_t last_size = 0;
+  bool fail_next = false;
 };
 
-webrtc::VideoFrame MakeFrame(int index) {
-  const bool is_key_frame = index % 30 == 0;
+constexpr int64_t kBaseNtpMs = 1000000;
+
+webrtc::VideoFrame MakeFrameWith(int index,
+                                 bool is_key_frame,
+                                 int64_t ntp_time_ms) {
   webrtc::scoped_refptr<libwebrtc::EncodedVideoFrameBuffer> buffer =
       webrtc::make_ref_counted<libwebrtc::EncodedVideoFrameBuffer>(
           std::vector<uint8_t>(2000, static_cast<uint8_t>(index)),
@@ -69,7 +77,14 @@ webrtc::VideoFrame MakeFrame(int index) {
       .set_video_frame_buffer(buffer)
       .set_timestamp_us(static_cast<int64_t>(index) * 33333)
       .set_rtp_timestamp(static_cast<uint32_t>(index) * 3000)
+      .set_ntp_time_ms(ntp_time_ms)
       .build();
+}
+
+webrtc::VideoFrame MakeFrame(int index) {
+  const bool is_key_frame = index % 30 == 0;
+  return MakeFrameWith(index, is_key_frame,
+                       kBaseNtpMs + static_cast<int64_t>(index) * 33);
 }
 
 void EncodeFrames(libwebrtc::PassthroughVideoEncoder* encoder,
@@ -119,6 +134,75 @@ int main() {
     EncodeFrames(&encoder, &callback, 40);
     Check(callback.encoded == 40, "overshoot forwards every frame");
     Check(callback.dropped == 0, "overshoot drops nothing");
+  }
+
+  {
+    callback.encoded = 0;
+    callback.dropped = 0;
+    const std::vector<webrtc::VideoFrameType> key_request = {
+        webrtc::VideoFrameType::kVideoFrameKey};
+    const webrtc::VideoFrame delta =
+        MakeFrameWith(41, /*is_key_frame=*/false, kBaseNtpMs + 41 * 33);
+    Check(encoder.Encode(delta, &key_request) == WEBRTC_VIDEO_CODEC_OK,
+          "key frame request on a delta returns OK");
+    Check(callback.encoded == 0,
+          "delta frame after a key frame request is not emitted");
+    const webrtc::VideoFrame key =
+        MakeFrameWith(42, /*is_key_frame=*/true, kBaseNtpMs + 42 * 33);
+    Check(encoder.Encode(key, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "key frame after the request returns OK");
+    Check(callback.encoded == 1, "key frame after the request is emitted");
+  }
+
+  {
+    callback.encoded = 0;
+    callback.dropped = 0;
+    const webrtc::VideoFrame before_gap =
+        MakeFrameWith(43, /*is_key_frame=*/false, kBaseNtpMs + 43 * 33);
+    Check(encoder.Encode(before_gap, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "delta after a key frame returns OK");
+    Check(callback.encoded == 1, "delta after a key frame is emitted");
+    const int64_t last_ntp = kBaseNtpMs + 43 * 33;
+    const webrtc::VideoFrame after_gap =
+        MakeFrameWith(44, /*is_key_frame=*/false, last_ntp + 600);
+    Check(encoder.Encode(after_gap, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "delta after a >500 ms NTP gap returns OK");
+    Check(callback.encoded == 1,
+          "delta after a >500 ms NTP gap is not emitted");
+    const webrtc::VideoFrame next_delta =
+        MakeFrameWith(45, /*is_key_frame=*/false, last_ntp + 633);
+    Check(encoder.Encode(next_delta, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "delta while waiting returns OK");
+    Check(callback.encoded == 1, "delta while waiting is not emitted");
+    const webrtc::VideoFrame key =
+        MakeFrameWith(46, /*is_key_frame=*/true, last_ntp + 666);
+    Check(encoder.Encode(key, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "key frame after the gap returns OK");
+    Check(callback.encoded == 2, "key frame after the gap is emitted");
+  }
+
+  {
+    callback.encoded = 0;
+    callback.dropped = 0;
+    callback.fail_next = true;
+    const int64_t error_ntp = kBaseNtpMs + 2100;
+    const webrtc::VideoFrame key =
+        MakeFrameWith(47, /*is_key_frame=*/true, error_ntp);
+    Check(encoder.Encode(key, nullptr) == WEBRTC_VIDEO_CODEC_ERROR,
+          "OnEncodedImage error is returned");
+    Check(callback.encoded == 0, "failed frame is not counted");
+    const webrtc::VideoFrame delta =
+        MakeFrameWith(48, /*is_key_frame=*/false, error_ntp + 33);
+    Check(encoder.Encode(delta, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "delta after OnEncodedImage error returns OK");
+    Check(callback.encoded == 0,
+          "delta after OnEncodedImage error is not emitted");
+    const webrtc::VideoFrame next_key =
+        MakeFrameWith(49, /*is_key_frame=*/true, error_ntp + 66);
+    Check(encoder.Encode(next_key, nullptr) == WEBRTC_VIDEO_CODEC_OK,
+          "key frame after OnEncodedImage error returns OK");
+    Check(callback.encoded == 1,
+          "key frame after OnEncodedImage error is emitted");
   }
 
   return failures == 0 ? 0 : 1;
