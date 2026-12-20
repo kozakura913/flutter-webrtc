@@ -40,9 +40,8 @@ void main() {
 
     expect(calls, hasLength(1));
     expect(calls.single.method, 'initialize');
-    final options =
-        (calls.single.arguments as Map<dynamic, dynamic>)['options']
-            as Map<dynamic, dynamic>;
+    final options = (calls.single.arguments as Map<dynamic, dynamic>)['options']
+        as Map<dynamic, dynamic>;
     expect(options['fieldTrials'],
         <String>['WebRTC-CongestionWindow/DropFrame:false/']);
   });
