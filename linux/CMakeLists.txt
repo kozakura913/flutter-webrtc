@@ -16,11 +16,25 @@ set(CMAKE_CXX_STANDARD 17)
 add_definitions(-DRTC_DESKTOP_DEVICE)
 
 # The encoded relay needs the patched libwebrtc API (receiver encoded-frame
-# observer, encoded video frame, passthrough encoder). The PoC enables it for
-# the Linux x64 target only; other platform builds keep using the upstream
-# libwebrtc API and compile the relay as a stub.
+# observer, encoded video frame, passthrough encoder). The patched libwebrtc
+# release is only published for linux x64 (see libwebrtc_version.ini), so the
+# option defaults to ON only on that arch; other archs compile the relay as a
+# stub. third_party/CMakeLists.txt is included above and
+# libwebrtc_resolve_paths() sets LIBWEBRTC_ARCH in this directory scope
+# (include() does not open a new scope).
+if(LIBWEBRTC_ARCH STREQUAL "x64")
+  set(_flutter_webrtc_relay_default ON)
+else()
+  set(_flutter_webrtc_relay_default OFF)
+endif()
 option(FLUTTER_WEBRTC_ENCODED_RELAY
-  "Enable the H.264 encoded relay (requires the patched libwebrtc)" ON)
+  "Enable the encoded relay (requires the patched libwebrtc, linux x64 only)"
+  ${_flutter_webrtc_relay_default})
+if(FLUTTER_WEBRTC_ENCODED_RELAY AND NOT LIBWEBRTC_ARCH STREQUAL "x64")
+  message(FATAL_ERROR
+    "flutter_webrtc: the encoded relay requires the patched libwebrtc, "
+    "which is only built for linux x64")
+endif()
 
 add_library(${PLUGIN_NAME} SHARED
   "../common/cpp/src/flutter_data_channel.cc"

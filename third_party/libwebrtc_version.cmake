@@ -7,10 +7,10 @@
 #   download_url[_linux|_windows]
 #   sha256[_linux|_windows]
 #
-# The overrides apply to flutter desktop builds. flutter-elinux targets
-# (FLUTTER_TARGET_PLATFORM=elinux-*) always resolve through the common keys:
-# the patched _linux release is a Linux x64 desktop build and is not meant
-# for embedded devices.
+# The overrides apply to flutter desktop builds. The patched _linux release
+# is published for the Linux x64 desktop target only, so flutter-elinux
+# targets (FLUTTER_TARGET_PLATFORM=elinux-*) and every non-x64 Linux target
+# always resolve through the common upstream keys.
 #
 # Keeping the version in the cache and extraction paths means changing the
 # manifest downloads a fresh archive instead of reusing an older one.
@@ -51,50 +51,16 @@ function(libwebrtc_resolve_paths third_party_dir)
   if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     set(_suffix windows)
     set(_os win)
-    set(_per_os_override TRUE)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(_suffix linux)
     set(_os linux)
-    # flutter-elinux passes FLUTTER_TARGET_PLATFORM=elinux-<arch>. The patched
-    # _linux release is a Linux x64 desktop build: its libwebrtc.so links the
-    # desktop device stack (X11, gbm) and only exists for x64. Embedded
-    # targets keep the common upstream release, which matches the encoded
-    # relay being disabled there (see the FLUTTER_WEBRTC_ENCODED_RELAY option
-    # in elinux/CMakeLists.txt).
-    set(_per_os_override TRUE)
-    if(DEFINED FLUTTER_TARGET_PLATFORM AND
-       FLUTTER_TARGET_PLATFORM MATCHES "^elinux")
-      set(_per_os_override FALSE)
-    endif()
   else()
     message(FATAL_ERROR
       "libwebrtc: unsupported target OS '${CMAKE_SYSTEM_NAME}'")
   endif()
 
-  set(_version "${_ini_value_binary_version}")
-  if(_per_os_override AND NOT "${_ini_value_binary_version_${_suffix}}" STREQUAL "")
-    set(_version "${_ini_value_binary_version_${_suffix}}")
-  endif()
-
-  set(_url "${_ini_value_download_url}")
-  if(_per_os_override AND NOT "${_ini_value_download_url_${_suffix}}" STREQUAL "")
-    set(_url "${_ini_value_download_url_${_suffix}}")
-  endif()
-
-  set(_sha256 "${_ini_value_sha256}")
-  if(_per_os_override AND NOT "${_ini_value_sha256_${_suffix}}" STREQUAL "")
-    set(_sha256 "${_ini_value_sha256_${_suffix}}")
-  endif()
-
-  if(_version STREQUAL "" OR _url STREQUAL "")
-    message(FATAL_ERROR
-      "libwebrtc: ${_ini} must define binary_version and download_url "
-      "(or the ${_suffix} overrides)")
-  endif()
-
-  # Strip any trailing slashes so the URL is composed with one separator.
-  string(REGEX REPLACE "/+$" "" _url "${_url}")
-
+  # Resolve the target architecture before picking the release: the Linux
+  # override rules below depend on it.
   if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     # Visual Studio exposes the selected arch through the generator platform.
     string(TOLOWER "${CMAKE_GENERATOR_PLATFORM}" _platform)
@@ -123,6 +89,48 @@ function(libwebrtc_resolve_paths third_party_dir)
       set(_arch x64)
     endif()
   endif()
+
+  set(_per_os_override TRUE)
+  if(_os STREQUAL "linux")
+    # The patched _linux release is a Linux x64 desktop build: its
+    # libwebrtc.so links the desktop device stack (X11, gbm) and only the
+    # x64 archive is published. flutter-elinux passes
+    # FLUTTER_TARGET_PLATFORM=elinux-<arch> and desktop non-x64 targets
+    # resolve the arm64 asset name; neither has a patched archive, so they
+    # keep the common upstream release. This matches the encoded relay being
+    # disabled on those targets (see the FLUTTER_WEBRTC_ENCODED_RELAY option
+    # in linux/CMakeLists.txt and elinux/CMakeLists.txt).
+    if(DEFINED FLUTTER_TARGET_PLATFORM AND
+       FLUTTER_TARGET_PLATFORM MATCHES "^elinux")
+      set(_per_os_override FALSE)
+    elseif(NOT _arch STREQUAL "x64")
+      set(_per_os_override FALSE)
+    endif()
+  endif()
+
+  set(_version "${_ini_value_binary_version}")
+  if(_per_os_override AND NOT "${_ini_value_binary_version_${_suffix}}" STREQUAL "")
+    set(_version "${_ini_value_binary_version_${_suffix}}")
+  endif()
+
+  set(_url "${_ini_value_download_url}")
+  if(_per_os_override AND NOT "${_ini_value_download_url_${_suffix}}" STREQUAL "")
+    set(_url "${_ini_value_download_url_${_suffix}}")
+  endif()
+
+  set(_sha256 "${_ini_value_sha256}")
+  if(_per_os_override AND NOT "${_ini_value_sha256_${_suffix}}" STREQUAL "")
+    set(_sha256 "${_ini_value_sha256_${_suffix}}")
+  endif()
+
+  if(_version STREQUAL "" OR _url STREQUAL "")
+    message(FATAL_ERROR
+      "libwebrtc: ${_ini} must define binary_version and download_url "
+      "(or the ${_suffix} overrides)")
+  endif()
+
+  # Strip any trailing slashes so the URL is composed with one separator.
+  string(REGEX REPLACE "/+$" "" _url "${_url}")
 
   set(_asset "libwebrtc-${_os}-${_arch}-release")
   set(_download_url "${_url}/${_version}/${_asset}.zip")
