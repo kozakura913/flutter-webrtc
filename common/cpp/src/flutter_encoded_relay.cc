@@ -431,6 +431,12 @@ int OpusPacketSamples(const uint8_t* data, size_t size) {
 // mutex. Stop() detaches the sources before the relay is freed; a callback that
 // already copied a source reference is harmless because it checks `stopped_`
 // again before pushing a frame.
+struct PendingVideoFrame {
+  scoped_refptr<RTCVideoFrame> frame;
+  uint32_t rtp_timestamp;
+  uint64_t generation;
+};
+
 class RelaySink : public std::enable_shared_from_this<RelaySink> {
  public:
   RelaySink(const std::string& relay_id,
@@ -445,6 +451,7 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         event_channel_(std::move(event_channel)),
         task_runner_(task_runner),
         key_frame_requester_(std::move(key_frame_requester)) {
+    video_thread_ = std::thread([this]() { VideoLoop(); });
     if (audio_source_.get()) {
       audio_thread_ = std::thread([this]() { AudioLoop(); });
     }
@@ -455,6 +462,9 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
     if (audio_thread_.joinable()) {
       audio_thread_.join();
     }
+    if (video_thread_.joinable()) {
+      video_thread_.join();
+    }
   }
 
   void OnEncodedVideoFrame(const uint8_t* data,
@@ -464,7 +474,6 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
                            int width,
                            int height,
                            uint32_t rtp_timestamp) {
-    scoped_refptr<RTCVideoSource> source;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (stopped_) {
@@ -491,7 +500,6 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         ++stats_.dropped;
         return;
       }
-      source = video_source_;
     }
 
     if (codec == RTCEncodedVideoCodec::kAV1) {
@@ -613,7 +621,10 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         stats_.height = frame_height;
         send_resolution = true;
       }
+      video_frames_.push_back(
+          PendingVideoFrame{frame, rtp_timestamp, video_generation_});
     }
+    video_cv_.notify_one();
 
     if (send_first_key_frame) {
       EncodableMap event;
@@ -629,10 +640,6 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
       event[EncodableValue("height")] =
           EncodableValue(static_cast<int32_t>(frame_height));
       PostEvent(EncodableValue(event));
-    }
-
-    if (source.get()) {
-      source->OnCapturedFrame(frame);
     }
   }
 
@@ -707,10 +714,15 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
   }
 
   void WaitForKeyFrame() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    seen_key_frame_ = false;
-    dropping_frames_ = false;
-    logged_resolution_change_ = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      seen_key_frame_ = false;
+      dropping_frames_ = false;
+      logged_resolution_change_ = false;
+      ++video_generation_;
+      video_frames_.clear();
+    }
+    video_cv_.notify_all();
   }
 
   void RequestKeyFrame() {
@@ -737,9 +749,12 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
       video_source_ = nullptr;
       audio_source_ = nullptr;
       key_frame_requester_ = nullptr;
+      video_frames_.clear();
+      ++video_generation_;
       audio_units_.clear();
     }
     audio_cv_.notify_all();
+    video_cv_.notify_all();
 
     if (notify) {
       PostEvent("ended");
@@ -748,6 +763,10 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
     if (audio_thread_.joinable() &&
         audio_thread_.get_id() != std::this_thread::get_id()) {
       audio_thread_.join();
+    }
+    if (video_thread_.joinable() &&
+        video_thread_.get_id() != std::this_thread::get_id()) {
+      video_thread_.join();
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -761,6 +780,99 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
   }
 
  private:
+  void VideoLoop() {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point anchor_delivery;
+    bool has_anchor = false;
+    uint64_t cumulative_ticks = 0;
+    uint32_t last_rtp = 0;
+    uint64_t generation = 0;
+    constexpr auto kMaxPacingLateness = std::chrono::milliseconds(5);
+
+    while (true) {
+      PendingVideoFrame pending;
+      uint64_t next_cumulative_ticks = 0;
+      bool rebase_after_delivery = false;
+      Clock::time_point target;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (true) {
+          if (stopped_) {
+            return;
+          }
+          if (video_generation_ != generation) {
+            generation = video_generation_;
+            has_anchor = false;
+            cumulative_ticks = 0;
+            last_rtp = 0;
+          }
+          if (video_frames_.empty()) {
+            video_cv_.wait(lock, [this]() {
+              return stopped_ || !video_frames_.empty();
+            });
+            continue;
+          }
+          PendingVideoFrame& next = video_frames_.front();
+          if (next.generation != generation) {
+            video_frames_.pop_front();
+            continue;
+          }
+          if (has_anchor) {
+            const uint32_t delta_ticks =
+                relay_policy::FrameIntervalTicks(last_rtp, next.rtp_timestamp);
+            if (delta_ticks == 0) {
+              rebase_after_delivery = true;
+            } else {
+              next_cumulative_ticks = cumulative_ticks + delta_ticks;
+              target = anchor_delivery +
+                       std::chrono::microseconds(
+                           relay_policy::RtpTicksToMicros(
+                               next_cumulative_ticks));
+              if (Clock::now() < target) {
+                video_cv_.wait_until(lock, target, [this, generation]() {
+                  return stopped_ || video_generation_ != generation;
+                });
+                continue;
+              }
+            }
+          }
+          pending = std::move(next);
+          video_frames_.pop_front();
+          break;
+        }
+      }
+
+      scoped_refptr<RTCVideoSource> source;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || pending.generation != video_generation_) {
+          continue;
+        }
+        source = video_source_;
+      }
+      if (!source.get() || !pending.frame.get()) {
+        continue;
+      }
+      const Clock::time_point delivery_time = Clock::now();
+      source->OnCapturedFrame(pending.frame);
+      if (!has_anchor || rebase_after_delivery) {
+        anchor_delivery = delivery_time;
+        cumulative_ticks = 0;
+        last_rtp = pending.rtp_timestamp;
+        has_anchor = true;
+      } else {
+        cumulative_ticks = next_cumulative_ticks;
+        last_rtp = pending.rtp_timestamp;
+        const auto lateness = delivery_time - target;
+        if (lateness > kMaxPacingLateness) {
+          // The thread woke late; shift the anchor so queued frames do not
+          // catch up in a burst.
+          anchor_delivery += lateness;
+        }
+      }
+    }
+  }
+
   void AudioLoop() {
     using Clock = std::chrono::steady_clock;
     auto next = Clock::now();
@@ -840,6 +952,10 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
   std::thread audio_thread_;
   std::deque<std::vector<int16_t>> audio_units_;
   uint8_t audio_sequence_ = 0;
+  std::condition_variable video_cv_;
+  std::thread video_thread_;
+  std::deque<PendingVideoFrame> video_frames_;
+  uint64_t video_generation_ = 0;
 
   bool stopped_ = false;
   bool seen_key_frame_ = false;

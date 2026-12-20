@@ -4,6 +4,8 @@
 // Frame-forwarding decisions of the encoded relay that are worth keeping free
 // of libwebrtc and Flutter types so they can be unit tested on their own.
 
+#include <cstdint>
+
 namespace flutter_webrtc_plugin {
 namespace relay_policy {
 
@@ -40,6 +42,33 @@ inline bool ShouldWaitForKeyFrame(bool dropping,
     return true;
   }
   return false;
+}
+
+// Returns the 90 kHz ticks to advance the video pacer between two RTP
+// timestamps. The subtraction is wrap-safe. Same or very small forward deltas
+// map to 1 ms so repeated frames do not burst; a backward/out-of-order
+// timestamp maps to 0 so the caller can rebase the timeline; very large
+// forward jumps are clamped to 1 s.
+inline uint32_t FrameIntervalTicks(uint32_t previous_rtp_timestamp,
+                                   uint32_t next_rtp_timestamp) {
+  const uint32_t delta = next_rtp_timestamp - previous_rtp_timestamp;
+  if (delta > 0x80000000u) {
+    return 0;
+  }
+  if (delta < 90u) {
+    return 90u;
+  }
+  if (delta > 90000u) {
+    return 90000u;
+  }
+  return delta;
+}
+
+// Converts a cumulative number of 90 kHz RTP ticks to microseconds, rounded to
+// the nearest microsecond. Pacing from a cumulative tick total avoids the drift
+// of rounding every frame interval separately.
+inline int64_t RtpTicksToMicros(uint64_t ticks) {
+  return static_cast<int64_t>((ticks * 1000u + 45u) / 90u);
 }
 
 }  // namespace relay_policy

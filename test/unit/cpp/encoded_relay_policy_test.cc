@@ -73,6 +73,53 @@ TEST(ShouldWaitForKeyFrame, firstFrameWithNoKnownResolutionIsRelayed) {
       /*known_width=*/0, /*known_height=*/0));
 }
 
+TEST(FrameIntervalTicks, zeroDeltaIsOneMillisecond) {
+  EXPECT_EQ(FrameIntervalTicks(12345, 12345), 90u);
+  EXPECT_EQ(RtpTicksToMicros(90), 1000);
+}
+
+TEST(FrameIntervalTicks, smallDeltasAreClampedToOneMillisecond) {
+  EXPECT_EQ(FrameIntervalTicks(0, 1), 90u);
+  EXPECT_EQ(FrameIntervalTicks(0, 44), 90u);
+}
+
+TEST(FrameIntervalTicks, keepsSixtyFpsDelta) {
+  EXPECT_EQ(FrameIntervalTicks(0, 1500), 1500u);
+  EXPECT_EQ(RtpTicksToMicros(1500), 16667);
+}
+
+TEST(FrameIntervalTicks, largeDeltasAreClampedToOneSecond) {
+  EXPECT_EQ(FrameIntervalTicks(0, 900000), 90000u);
+  EXPECT_EQ(RtpTicksToMicros(90000), 1000000);
+}
+
+TEST(FrameIntervalTicks, wrapsAroundAtThirtyTwoBits) {
+  constexpr uint32_t kPrevious = 0xFFFFFF00u;
+  constexpr uint32_t kNext = kPrevious + 3000u;
+  EXPECT_EQ(FrameIntervalTicks(kPrevious, kNext), 3000u);
+  EXPECT_EQ(RtpTicksToMicros(3000), 33333);
+}
+
+TEST(FrameIntervalTicks, backwardDeltaRebases) {
+  EXPECT_EQ(FrameIntervalTicks(3000, 1500), 0u);
+  EXPECT_EQ(FrameIntervalTicks(0, 0xFFFFFFFFu), 0u);
+}
+
+TEST(RtpPacing, sustainedSixtyFpsMatchesInputTimeline) {
+  uint32_t rtp = 0;
+  uint64_t total_ticks = 0;
+  constexpr int kFrameIntervals = 600;
+  for (int i = 0; i < kFrameIntervals; ++i) {
+    const uint32_t next = rtp + 1500;
+    total_ticks += FrameIntervalTicks(rtp, next);
+    rtp = next;
+  }
+  // 600 intervals at 60 fps span exactly 10 seconds, with no per-frame
+  // rounding drift.
+  EXPECT_EQ(total_ticks, 900000u);
+  EXPECT_EQ(RtpTicksToMicros(total_ticks), 10000000);
+}
+
 }  // namespace
 }  // namespace relay_policy
 }  // namespace flutter_webrtc_plugin
