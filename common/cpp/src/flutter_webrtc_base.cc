@@ -5,6 +5,7 @@
 #include "remote_audio_rnnoise_engine.h"
 
 #include <algorithm>
+#include <iostream>
 #include <vector>
 
 #include "helper.h"
@@ -54,8 +55,9 @@ FlutterWebRTCBase::~FlutterWebRTCBase() {
   }
 }
 
-void FlutterWebRTCBase::EnsureWebRTCInitialized(bool enable_warp,
-                                                bool zero_playout_delay) {
+void FlutterWebRTCBase::EnsureWebRTCInitialized(
+    bool enable_warp, bool zero_playout_delay,
+    const std::vector<std::string>& extra_field_trials) {
   if (webrtc_initialized_) {
     return;
   }
@@ -77,6 +79,20 @@ void FlutterWebRTCBase::EnsureWebRTCInitialized(bool enable_warp,
   if (zero_playout_delay) {
     field_trials.push_back(FieldTrial(kFieldTrialForcePlayoutDelayKey,
                                       kFieldTrialZeroPlayoutDelayValue));
+  }
+  // The `fieldTrials` initialize() option carries raw trial strings so the
+  // app can reach groups with no named option (for example
+  // `WebRTC-CongestionWindow/DropFrame:false/`). libwebrtc parses the
+  // "Group/params/" form; entries that cannot be parsed are reported by
+  // libwebrtc's own field trial parser, so only the empty ones are skipped
+  // here.
+  for (const std::string& trial : extra_field_trials) {
+    if (trial.empty()) {
+      std::cerr << "[initialize] ignoring an empty field trial entry"
+                << std::endl;
+      continue;
+    }
+    field_trials.push_back(trial);
   }
 
   if (field_trials.empty()) {

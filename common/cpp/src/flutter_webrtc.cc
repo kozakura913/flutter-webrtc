@@ -37,9 +37,18 @@ void FlutterWebRTC::HandleMethodCall(
     }
     // The field trials `enableWARP` and `zeroPlayoutDelay` turn on are read
     // when the peer connection factory is created, so the factory is built
-    // here rather than in the constructor.
+    // here rather than in the constructor. `fieldTrials` carries raw trial
+    // strings (already in "Group/params/" form) for groups that have no
+    // named option; they reach the same InitializeWithFieldTrials() call.
+    std::vector<std::string> extra_field_trials;
+    for (const EncodableValue& entry : findList(options, "fieldTrials")) {
+      if (TypeIs<std::string>(entry)) {
+        extra_field_trials.push_back(GetValue<std::string>(entry));
+      }
+    }
     EnsureWebRTCInitialized(findBoolean(options, "enableWARP"),
-                            findBoolean(options, "zeroPlayoutDelay"));
+                            findBoolean(options, "zeroPlayoutDelay"),
+                            extra_field_trials);
     result->Success();
     return;
   }
