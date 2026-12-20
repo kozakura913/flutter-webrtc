@@ -494,12 +494,6 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         ++stats_.dropped;
         return;
       }
-      // Wait for a key frame, otherwise the receiver would start the relay in
-      // the middle of a GOP.
-      if (!seen_key_frame_ && !is_key_frame) {
-        ++stats_.dropped;
-        return;
-      }
     }
 
     if (codec == RTCEncodedVideoCodec::kAV1) {
@@ -526,6 +520,13 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (stopped_) {
+        return;
+      }
+      // Wait for a key frame, otherwise the receiver would start the relay in
+      // the middle of a GOP. The check runs after the AV1 bitstream inspection
+      // because the RTP metadata alone may mark an AV1 key frame as a delta.
+      if (!seen_key_frame_ && !is_key_frame) {
+        ++stats_.dropped;
         return;
       }
       if (width <= 0 || height <= 0) {
