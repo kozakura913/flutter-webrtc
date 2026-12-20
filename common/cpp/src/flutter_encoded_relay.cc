@@ -462,8 +462,6 @@ class RelaySink {
                            int height,
                            uint32_t rtp_timestamp) {
     scoped_refptr<RTCVideoSource> source;
-    int known_width = 0;
-    int known_height = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (stopped_) {
@@ -491,8 +489,6 @@ class RelaySink {
         return;
       }
       source = video_source_;
-      known_width = stats_.width;
-      known_height = stats_.height;
     }
 
     if (codec == RTCEncodedVideoCodec::kAV1) {
@@ -514,37 +510,49 @@ class RelaySink {
       }
     }
 
-    if (width <= 0 || height <= 0) {
-      // Only a frame that carries its own parameter set reports a resolution in
-      // the RTP metadata (an H.264 SPS or an AV1 sequence header), so every
-      // delta frame arrives with 0x0. The stream is forwarded unchanged, so the
-      // size of the last relayed frame is the correct one; without the fallback
-      // CreateEncoded() fails and every delta frame is dropped.
-      width = known_width;
-      height = known_height;
+    bool wait_for_stream_change = false;
+    bool log_resolution_change = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopped_) {
+        return;
+      }
+      if (width <= 0 || height <= 0) {
+        // Only a frame that carries its own parameter set reports a resolution
+        // in the RTP metadata (an H.264 SPS or an AV1 sequence header), so
+        // every delta frame arrives with 0x0. The stream is forwarded
+        // unchanged, so the size of the last relayed frame is the correct one;
+        // without the fallback CreateEncoded() fails and every delta frame is
+        // dropped.
+        width = stats_.width;
+        height = stats_.height;
+      }
+      if (relay_policy::ShouldWaitForKeyFrame(dropping_frames_, is_key_frame,
+                                              width, height, stats_.width,
+                                              stats_.height)) {
+        // The sender switched its stream parameters: the parameter sets of the
+        // new stream travel with the next key frame, so nothing from the new
+        // stream can be relayed before it.
+        dropping_frames_ = true;
+        if (!logged_resolution_change_) {
+          logged_resolution_change_ = true;
+          log_resolution_change = true;
+        }
+        ++stats_.dropped;
+        wait_for_stream_change = true;
+      } else if (dropping_frames_ && is_key_frame) {
+        dropping_frames_ = false;
+        logged_resolution_change_ = false;
+      }
     }
-
-    if (relay_policy::ShouldWaitForKeyFrame(dropping_frames_, is_key_frame,
-                                            width, height, known_width,
-                                            known_height)) {
-      // The sender switched its stream parameters: the parameter sets of the
-      // new stream travel with the next key frame, so nothing from the new
-      // stream can be relayed before it.
-      dropping_frames_ = true;
-      if (!logged_resolution_change_) {
-        logged_resolution_change_ = true;
+    if (wait_for_stream_change) {
+      if (log_resolution_change) {
         std::cerr << "[encoded relay " << relay_id_
                   << "] stream parameters changed, dropping frames until the "
                      "next key frame"
                   << std::endl;
       }
-      std::lock_guard<std::mutex> lock(mutex_);
-      ++stats_.dropped;
       return;
-    }
-    if (dropping_frames_ && is_key_frame) {
-      dropping_frames_ = false;
-      logged_resolution_change_ = false;
     }
 
     scoped_refptr<RTCVideoFrame> frame = RTCVideoFrame::CreateEncoded(
@@ -688,6 +696,13 @@ class RelaySink {
     for (std::vector<int16_t>& unit : carriers) {
       audio_units_.push_back(std::move(unit));
     }
+  }
+
+  void WaitForKeyFrame() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    seen_key_frame_ = false;
+    dropping_frames_ = false;
+    logged_resolution_change_ = false;
   }
 
   void Stop(bool notify) {
@@ -1164,6 +1179,16 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
     std::cerr << "[encoded relay " << relay_id
               << "] the relay has no audio receiver; returning video only"
               << std::endl;
+  }
+
+  // A new track starts without the frames already sent to older tracks, so
+  // wait for the next key frame before relaying deltas to it and ask the
+  // sender for one.
+  if (state->sink) {
+    state->sink->WaitForKeyFrame();
+  }
+  if (state->receiver.get()) {
+    state->receiver->RequestKeyFrame();
   }
 
   const std::string stream_id = base_->GenerateUUID();
