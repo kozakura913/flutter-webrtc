@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the patched libwebrtc shared library from a stage A bundle.
 
-This is stage B from docs/design/obs_whip/libwebrtc_patch_plan.md. It downloads
+This is stage B of the patched libwebrtc build. It downloads
 (or reuses) the bundle produced by ``stage_a.py``, applies patches 01-04 to the
 pinned libwebrtc-wrapper checkout, compiles the wrapper sources with the
 recorded flags, links ``libwebrtc.so``, and writes the same

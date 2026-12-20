@@ -1,8 +1,7 @@
 # Patched libwebrtc for the encoded relay PoC
 
 This directory holds the build recipe for the Linux libwebrtc used by the
-encoded relay, as described in `docs/design/obs_whip/libwebrtc_patch_plan.md`.
-It does not vendor libwebrtc: `VERSIONS` pins the upstream repositories, and
+encoded relay. It does not vendor libwebrtc: `VERSIONS` pins the upstream repositories, and
 the two workflows apply the patches at build time.
 
 - `VERSIONS`: pinned commits, GN arguments, and patch hashes.

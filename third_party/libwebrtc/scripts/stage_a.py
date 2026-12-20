@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the libwebrtc bundle used by the encoded relay PoC.
 
-This is stage A from docs/design/obs_whip/libwebrtc_patch_plan.md. It checks
+This is stage A of the patched libwebrtc build. It checks
 out the pinned webrtc-sdk/webrtc tree with the pinned webrtc-build scripts,
 applies the wrapper patches and the bundle target patch, builds
 ``webrtc_bundle`` plus the libc++ archives, and packages the result as
