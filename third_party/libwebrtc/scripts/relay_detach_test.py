@@ -42,6 +42,7 @@ import stage_b
 TESTS = {
     "contract": LIBWEBRTC_DIR / "tests" / "relay_detach_contract_test.cc",
     "passthrough": LIBWEBRTC_DIR / "tests" / "relay_detach_passthrough_test.cc",
+    "passthrough-rate": LIBWEBRTC_DIR / "tests" / "passthrough_rate_test.cc",
 }
 
 

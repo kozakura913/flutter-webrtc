@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..589dd95
+index 0000000..8d56245
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,346 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -132,9 +132,6 @@ index 0000000..589dd95
 +
 +  codec_settings_ = *codec_settings;
 +  encoder_settings_ = settings;
-+  if (codec_settings->maxBitrate > 0) {
-+    target_bitrate_bps_ = codec_settings->maxBitrate * 1000;
-+  }
 +  return WEBRTC_VIDEO_CODEC_OK;
 +}
 +
@@ -204,38 +201,12 @@ index 0000000..589dd95
 +  (void)frame_types;
 +  const bool is_key_frame = encoded.is_key_frame();
 +
-+  if (target_bitrate_bps_ == 0) {
-+    callback_->OnFrameDropped(frame.rtp_timestamp(), /*spatial_id=*/0,
-+                              /*is_end_of_temporal_unit=*/true);
-+    return WEBRTC_VIDEO_CODEC_OK;
-+  }
-+  if (drop_until_key_frame_ && !is_key_frame) {
-+    callback_->OnFrameDropped(frame.rtp_timestamp(), /*spatial_id=*/0,
-+                              /*is_end_of_temporal_unit=*/true);
-+    return WEBRTC_VIDEO_CODEC_OK;
-+  }
-+  if (is_key_frame) {
-+    drop_until_key_frame_ = false;
-+  }
-+
++  // The OBS encoder owns the bitrate and the frame rate. Do not consult the
++  // bandwidth estimate here: one dropped frame breaks the rest of the GOP
++  // (OBS ignores PLI/FIR), so a rate-control gate turns into visible block
++  // noise until the next key frame. The pacer and the network decide what can
++  // actually be sent.
 +  const std::vector<uint8_t>& data = encoded.data();
-+  if (last_frame_us_ > 0 && frame.timestamp_us() > last_frame_us_) {
-+    const double seconds =
-+        static_cast<double>(frame.timestamp_us() - last_frame_us_) / 1e6;
-+    const double measured_bps =
-+        static_cast<double>(data.size()) * 8.0 / seconds;
-+    if (measured_bps > static_cast<double>(target_bitrate_bps_) * 1.5) {
-+      ++over_budget_frames_;
-+    } else {
-+      over_budget_frames_ = 0;
-+    }
-+    // The PoC is deliberately conservative: after sustained overshoot, stop
-+    // forwarding deltas until the sender produces another key frame.
-+    if (over_budget_frames_ >= 30) {
-+      drop_until_key_frame_ = true;
-+    }
-+  }
-+  last_frame_us_ = frame.timestamp_us();
 +
 +  webrtc::EncodedImage image;
 +  image.SetEncodedData(
@@ -287,7 +258,6 @@ index 0000000..589dd95
 +void PassthroughVideoEncoder::SetRates(
 +    const RateControlParameters& parameters) {
 +  rates_ = parameters;
-+  target_bitrate_bps_ = parameters.target_bitrate.get_sum_bps();
 +  if (fallback_initialized_ && fallback_) {
 +    fallback_->SetRates(parameters);
 +  }
@@ -395,10 +365,10 @@ index 0000000..589dd95
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_video_encoder.h b/src/passthrough_video_encoder.h
 new file mode 100644
-index 0000000..c44411b
+index 0000000..ac7de03
 --- /dev/null
 +++ b/src/passthrough_video_encoder.h
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,89 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +
@@ -457,10 +427,6 @@ index 0000000..c44411b
 +  bool passthrough_ = false;
 +  bool fallback_initialized_ = false;
 +
-+  uint32_t target_bitrate_bps_ = 0;
-+  int64_t last_frame_us_ = 0;
-+  int over_budget_frames_ = 0;
-+  bool drop_until_key_frame_ = false;
 +  int requested_key_frames_ = 0;
 +};
 +
