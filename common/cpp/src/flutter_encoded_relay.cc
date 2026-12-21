@@ -449,11 +449,7 @@ class RelayKeyFrameSink : public RTCKeyFrameRequestSink {
   explicit RelayKeyFrameSink(std::weak_ptr<RelaySink> sink)
       : sink_(std::move(sink)) {}
 
-  void OnKeyFrameRequest() override {
-    if (auto relay = sink_.lock()) {
-      relay->RequestKeyFrame();
-    }
-  }
+  void OnKeyFrameRequest() override;
 
  private:
   std::weak_ptr<RelaySink> sink_;
@@ -991,6 +987,12 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
   bool logged_create_failed_ = false;
   RelayStats stats_;
 };
+
+void RelayKeyFrameSink::OnKeyFrameRequest() {
+  if (auto relay = sink_.lock()) {
+    relay->RequestKeyFrame();
+  }
+}
 
 class EncodedRelayFrameObserver : public RTCEncodedVideoFrameObserver,
                                   public RTCEncodedAudioFrameObserver,
