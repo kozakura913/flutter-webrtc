@@ -437,6 +437,28 @@ struct PendingVideoFrame {
   uint64_t generation;
 };
 
+class RelaySink;
+
+// libwebrtc.so calls this sink when the passthrough encoder needs a key
+// frame. Only ref-counted interfaces may cross the library boundary: the
+// plugin is built with the system libstdc++ while libwebrtc.so carries its
+// own libc++, so a std::function built here would be destroyed and invoked
+// with the wrong layout inside libwebrtc.so.
+class RelayKeyFrameSink : public RTCKeyFrameRequestSink {
+ public:
+  explicit RelayKeyFrameSink(std::weak_ptr<RelaySink> sink)
+      : sink_(std::move(sink)) {}
+
+  void OnKeyFrameRequest() override {
+    if (auto relay = sink_.lock()) {
+      relay->RequestKeyFrame();
+    }
+  }
+
+ private:
+  std::weak_ptr<RelaySink> sink_;
+};
+
 class RelaySink : public std::enable_shared_from_this<RelaySink> {
  public:
   RelaySink(const std::string& relay_id,
@@ -582,11 +604,8 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
       ++stats_.dropped;
       return;
     }
-    frame->SetKeyFrameRequestCallback([weak = weak_from_this()]() {
-      if (auto self = weak.lock()) {
-        self->RequestKeyFrame();
-      }
-    });
+    frame->SetKeyFrameRequestCallback(
+        new RefCountedObject<RelayKeyFrameSink>(weak_from_this()));
 
     const int frame_width = frame->width();
     const int frame_height = frame->height();
