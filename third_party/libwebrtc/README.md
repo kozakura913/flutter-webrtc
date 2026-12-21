@@ -10,7 +10,10 @@ the two workflows apply the patches at build time.
   forwards frames to the receiver's decoder, because WebRTC's
   `SetFrameTransformer` does not accept nullptr.
 - `patches/02-encoded-video-frame.patch`: adds `RTCVideoFrame::CreateEncoded`
-  and keeps encoded frames out of the video adapter. The sender's RTP
+  and keeps encoded frames out of the video adapter. A frame can carry a
+  ref-counted `RTCKeyFrameRequestSink` so the encoder can ask the relay for a
+  key frame; the sink is an interface because plugin and library use different
+  standard libraries. The sender's RTP
   timestamp travels on the frame, and the custom video source derives a
   strictly increasing `ntp_time_ms` from it so frames arriving in the same
   millisecond are not dropped by `VideoStreamEncoder`.
@@ -22,7 +25,8 @@ the two workflows apply the patches at build time.
   mode against the negotiated codec and refuses modes that are not advertised.
   Delta frames are held until a key frame after a key frame request, a large
   timestamp gap, or a failed `OnEncodedImage` call; when the wait starts, the
-  encoder asks the sender for a key frame through the frame callback.
+  encoder asks the sender for a key frame through the ref-counted sink that
+  the frame carries (see patch 02's `RTCKeyFrameRequestSink`).
 - `patches/04-passthrough-audio-encoder.patch`: adds the Opus passthrough
   encoder and factory wrapper. Relayed Opus packets travel through the local
   audio source as PCM carriers (see `include/rtc_passthrough_audio.h`), so they

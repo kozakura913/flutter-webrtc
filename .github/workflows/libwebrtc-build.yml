@@ -139,6 +139,11 @@ jobs:
           name: webrtc-bundle
           path: ${{ runner.temp }}/bundle
 
+      - name: Check the patched public API
+        run: |
+          set -euo pipefail
+          python3 third_party/libwebrtc/scripts/check_patch_api.py
+
       - name: Build patched libwebrtc
         run: |
           set -euxo pipefail
