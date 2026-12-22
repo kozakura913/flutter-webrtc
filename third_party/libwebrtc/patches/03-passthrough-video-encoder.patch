@@ -16,7 +16,7 @@ new file mode 100644
 index 0000000..8ba5205
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,423 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -52,6 +52,36 @@ index 0000000..8ba5205
 +bool HasFormat(const std::vector<webrtc::SdpVideoFormat>& formats,
 +               bool (*predicate)(const webrtc::SdpVideoFormat&)) {
 +  return std::any_of(formats.begin(), formats.end(), predicate);
++}
++
++// Add every format that this factory wraps in a passthrough encoder. Both the
++// signaling list (`GetSupportedFormats`) and the sender-side selection list
++// (`GetImplementations`, read by `SelectSendVideoCodecs`) have to contain them.
++// Otherwise the SDP offers AV1 but the sender silently falls back to VP8/VP9.
++std::vector<webrtc::SdpVideoFormat> AppendPassthroughFormats(
++    std::vector<webrtc::SdpVideoFormat> formats) {
++  if (!HasFormat(formats, IsH264)) {
++    formats.emplace_back(
++        "H264", webrtc::CodecParameterMap{{"profile-level-id", "42e01f"},
++                                           {"packetization-mode", "1"},
++                                           {"level-asymmetry-allowed", "1"}});
++    formats.emplace_back(
++        "H264", webrtc::CodecParameterMap{{"profile-level-id", "640c1f"},
++                                           {"packetization-mode", "1"},
++                                           {"level-asymmetry-allowed", "1"}});
++  }
++  if (!HasFormat(formats, IsAv1)) {
++    webrtc::SdpVideoFormat av1 = webrtc::SdpVideoFormat::AV1Profile0();
++    // The list is not decoration: `CheckScalabilityModeValues()` in
++    // media/base/media_engine.cc rejects every `RTCRtpSender::SetParameters()`
++    // that carries a `scalabilityMode` missing from the negotiated codec, and a
++    // format built by `SdpVideoFormat::AV1Profile0()` has an empty list. So an
++    // advertised AV1 stream could never be switched to L1T1 from the API, even
++    // though that is the only mode the relay can forward.
++    av1.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
++    formats.push_back(av1);
++  }
++  return formats;
 +}
 +
 +RTCEncodedVideoCodec ToRelayCodec(webrtc::VideoCodecType type) {
@@ -361,35 +391,12 @@ index 0000000..8ba5205
 +
 +std::vector<webrtc::SdpVideoFormat>
 +PassthroughVideoEncoderFactory::GetSupportedFormats() const {
-+  std::vector<webrtc::SdpVideoFormat> formats =
-+      delegate_->GetSupportedFormats();
-+  if (!HasFormat(formats, IsH264)) {
-+    formats.emplace_back(
-+        "H264", webrtc::CodecParameterMap{{"profile-level-id", "42e01f"},
-+                                           {"packetization-mode", "1"},
-+                                           {"level-asymmetry-allowed", "1"}});
-+    formats.emplace_back(
-+        "H264", webrtc::CodecParameterMap{{"profile-level-id", "640c1f"},
-+                                           {"packetization-mode", "1"},
-+                                           {"level-asymmetry-allowed", "1"}});
-+  }
-+  if (!HasFormat(formats, IsAv1)) {
-+    webrtc::SdpVideoFormat av1 = webrtc::SdpVideoFormat::AV1Profile0();
-+    // The list is not decoration: `CheckScalabilityModeValues()` in
-+    // media/base/media_engine.cc rejects every `RTCRtpSender::SetParameters()`
-+    // that carries a `scalabilityMode` missing from the negotiated codec, and a
-+    // format built by `SdpVideoFormat::AV1Profile0()` has an empty list. So an
-+    // advertised AV1 stream could never be switched to L1T1 from the API, even
-+    // though that is the only mode the relay can forward.
-+    av1.scalability_modes = {webrtc::ScalabilityMode::kL1T1};
-+    formats.push_back(av1);
-+  }
-+  return formats;
++  return AppendPassthroughFormats(delegate_->GetSupportedFormats());
 +}
 +
 +std::vector<webrtc::SdpVideoFormat>
 +PassthroughVideoEncoderFactory::GetImplementations() const {
-+  return delegate_->GetImplementations();
++  return AppendPassthroughFormats(delegate_->GetImplementations());
 +}
 +
 +webrtc::VideoEncoderFactory::CodecSupport

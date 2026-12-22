@@ -23,7 +23,10 @@ the two workflows apply the patches at build time.
   millisecond are not dropped by `VideoStreamEncoder`.
 - `patches/03-passthrough-video-encoder.patch`: adds the switching H.264 and
   AV1 passthrough encoder and factory wrapper. AV1 is limited to L1T1 and needs
-  the frame dependency structure the patch attaches to key frames. The added
+  the frame dependency structure the patch attaches to key frames. The factory
+  adds the passthrough formats to both `GetSupportedFormats()` and
+  `GetImplementations()`: the SDP offer reads the former, while the sender
+  picks its codec from the latter in `SelectSendVideoCodecs()`. The added
   AV1 format advertises L1T1 in its `scalability_modes`, because
   `CheckScalabilityModeValues()` validates every `SetParameters()` carrying a
   mode against the negotiated codec and refuses modes that are not advertised.

@@ -115,6 +115,20 @@ int main() {
   Check(Advertises(*av1, "L1T1"), "the AV1 format advertises L1T1");
   Check(!Advertises(*av1, "L1T3"), "the AV1 format does not advertise L1T3");
 
+  // `SelectSendVideoCodecs()` (media/engine/webrtc_video_engine.cc) chooses
+  // the sender codec from GetImplementations(), not GetSupportedFormats().
+  // AV1 missing there means the offer advertises AV1 but the sender falls back
+  // to VP8/VP9.
+  const std::vector<SdpVideoFormat> implementations =
+      factory.GetImplementations();
+  const SdpVideoFormat* av1_implementation = FindAv1Format(implementations);
+  Check(av1_implementation != nullptr,
+        "the factory lists AV1 in GetImplementations for sender selection");
+  if (av1_implementation != nullptr) {
+    Check(Advertises(*av1_implementation, "L1T1"),
+          "the AV1 implementation advertises L1T1");
+  }
+
   // The encoder itself only forwards one spatial and one temporal layer.
   Check(factory.QueryCodecSupport(*av1, "L1T1", std::nullopt).is_supported,
         "QueryCodecSupport accepts L1T1");
