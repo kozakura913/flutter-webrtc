@@ -163,6 +163,22 @@ void FlutterVideoRendererManager::VideoRendererSetSrcObject(
     const std::string& stream_id,
     const std::string& owner_tag,
     const std::string& track_id) {
+  // A WHIP offer can omit the msid attribute, which leaves the streams of an
+  // onTrack event empty. When only a track id is given, look the track up
+  // directly so a renderer can still show that remote track.
+  if (stream_id.empty() && !track_id.empty()) {
+    auto it = renderers_.find(texture_id);
+    if (it != renderers_.end()) {
+      scoped_refptr<RTCMediaTrack> track = base_->MediaTrackForId(track_id);
+      if (track.get() && track->kind().std_string() == "video") {
+        it->second->SetVideoTrack(static_cast<RTCVideoTrack*>(track.get()));
+      } else {
+        it->second->SetVideoTrack(nullptr);
+      }
+    }
+    return;
+  }
+
   scoped_refptr<RTCMediaStream> stream =
       base_->MediaStreamForId(stream_id, owner_tag);
 
