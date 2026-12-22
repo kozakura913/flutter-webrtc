@@ -60,9 +60,8 @@ class FlutterWebRTCBase {
   // it is needed, applying the process global field trials that the
   // `initialize()` options ask for. Field trials are read when the factory is
   // created, so only the first call decides them; later calls are no-ops.
-  // `extra_field_trials` carries raw trial strings (already in
-  // "Key/params/" form) from the `fieldTrials` initialize() option; they are
-  // appended after the trials the named options turn on.
+  // `extra_field_trials` carries raw trial strings ("Key/params/" form) from
+  // the `fieldTrials` initialize() option, appended after the named options.
   void EnsureWebRTCInitialized(
       bool enable_warp = false, bool zero_playout_delay = false,
       const std::vector<std::string>& extra_field_trials = std::vector<std::string>());
@@ -101,12 +100,9 @@ class FlutterWebRTCBase {
 
   RTCPeerConnection* PeerConnectionForId(const std::string& id);
 
-  // Marks a peer connection id as disposed. `peerConnectionDispose` keeps the
-  // entry in `peerconnections_` so that a later `peerConnectionClose` does not
-  // fail, but the wrapper has already closed and released its native
-  // connection. Resolving such an id again hands every other method handler a
-  // wrapper that no longer has a connection to work with. Disposed ids resolve
-  // to nullptr instead, which the handlers already report as an error.
+  // `peerConnectionDispose` keeps the map entry for a later
+  // `peerConnectionClose`, but the native connection is already released:
+  // disposed ids resolve to nullptr, which the handlers report as an error.
   void MarkPeerConnectionDisposed(const std::string& id);
 
   void RemovePeerConnectionForId(const std::string& id);
@@ -197,12 +193,7 @@ class FlutterWebRTCBase {
 
   std::map<std::string, scoped_refptr<libwebrtc::KeyProvider>> key_providers_;
   std::map<std::string, scoped_refptr<RTCPeerConnection>> peerconnections_;
-  // Ids whose peer connection was disposed. `peerConnectionDispose` keeps the
-  // map entry so that a later `peerConnectionClose` still finds it, but the
-  // wrapper has already closed and released its native connection; handing that
-  // wrapper to any other method works on a released connection. Disposed ids
-  // resolve to nullptr instead, which every method handler already reports as
-  // an error.
+  // Ids whose peer connection was disposed (see MarkPeerConnectionDisposed()).
   std::set<std::string> disposed_peer_connections_;
   std::map<std::string, scoped_refptr<RTCMediaStream>> local_streams_;
   std::map<std::string, scoped_refptr<RTCMediaTrack>> local_tracks_;

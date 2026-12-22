@@ -904,8 +904,7 @@ void FlutterScreenCapture::GetDisplayMedia(
     }
   }
 
-  // A relay source is a local video track fed by an encoded H.264 stream, so
-  // it bypasses desktop capture and the loopback audio path entirely.
+  // A relay source is already a local track; no capture or loopback audio.
   if (FlutterEncodedRelay::IsEncodedRelaySourceId(source_id)) {
     base_->GetDisplayMediaFromEncodedRelay(source_id, constraints,
                                            std::move(result));

@@ -420,8 +420,7 @@ void FlutterPeerConnection::RTCPeerConnectionDispose(
     base_->peerconnection_observers_.erase(it);
   }
 
-  // Leave the connection map entry for a subsequent peerConnectionClose call,
-  // but stop resolving it for anything else: the native connection is gone.
+  // The map entry stays for a subsequent peerConnectionClose call.
   base_->MarkPeerConnectionDisposed(uuid);
   result->Success();
 }

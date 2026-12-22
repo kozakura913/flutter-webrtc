@@ -80,12 +80,8 @@ void FlutterWebRTCBase::EnsureWebRTCInitialized(
     field_trials.push_back(FieldTrial(kFieldTrialForcePlayoutDelayKey,
                                       kFieldTrialZeroPlayoutDelayValue));
   }
-  // The `fieldTrials` initialize() option carries raw trial strings so the
-  // app can reach groups with no named option (for example
-  // `WebRTC-CongestionWindow/DropFrame:false/`). libwebrtc parses the
-  // "Group/params/" form; entries that cannot be parsed are reported by
-  // libwebrtc's own field trial parser, so only the empty ones are skipped
-  // here.
+  // `fieldTrials` carries raw "Group/params/" strings for groups that have no
+  // named option; libwebrtc's own parser reports the entries it cannot parse.
   for (const std::string& trial : extra_field_trials) {
     if (trial.empty()) {
       std::cerr << "[initialize] ignoring an empty field trial entry"

@@ -24,9 +24,8 @@ namespace flutter_webrtc_plugin {
 // encodedRelayIsSupported (which returns false) and report a clear error for
 // the other methods.
 //
-// encodedRelaySetPreviewEnabled switches decoding of the relayed video
-// frames on the receiver's own decoder, so the receiver's remote media
-// track can be rendered while the relay keeps forwarding.
+// encodedRelaySetPreviewEnabled also feeds the frames to the receiver's own
+// decoder, so its remote media track can render while the relay forwards.
 class FlutterEncodedRelay {
  public:
   explicit FlutterEncodedRelay(FlutterWebRTCBase* base);
@@ -49,18 +48,13 @@ class FlutterEncodedRelay {
       std::unique_ptr<MethodResultProxy> result,
       std::unique_ptr<MethodResultProxy>* out_result);
 
-  // Creates local video and audio tracks backed by the relay sources and
-  // returns the same map shape as the regular getDisplayMedia. Only the source
-  // id is used; cursor, maxWidth and maxHeight are ignored because the relay
-  // is a passthrough and cannot scale. Audio is returned when the relay has an
-  // audio receiver and the constraints ask for it.
+  // Same result shape as the regular getDisplayMedia. Only the source id is
+  // honored; cursor/maxWidth/maxHeight are ignored (passthrough cannot scale).
   void GetDisplayMediaFromEncodedRelay(
       const std::string& source_id,
       const EncodableMap& constraints,
       std::unique_ptr<MethodResultProxy> result);
 
-  // Ends every relay attached to the peer connection. Called from
-  // peerConnectionClose and peerConnectionDispose.
   void DisposeEncodedRelaysForPeerConnection(
       const std::string& peer_connection_id);
 
@@ -78,8 +72,7 @@ class FlutterEncodedRelay {
                             std::unique_ptr<MethodResultProxy> result);
   void RequestKeyFrame(const EncodableMap& params,
                        std::unique_ptr<MethodResultProxy> result);
-  // Turns decoding of the relayed video frames on and off for the receiver's
-  // own media track (preview). Named away from any helper of the same shape.
+  // Named away from any helper of the same shape.
   void SetPreviewEnabledMethod(const EncodableMap& params,
                                std::unique_ptr<MethodResultProxy> result);
   void DisposeRelayMethod(const EncodableMap& params,

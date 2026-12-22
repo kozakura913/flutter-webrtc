@@ -60,8 +60,7 @@ const FlutterDesktopPixelBuffer* FlutterVideoRenderer::CopyPixelBuffer(
 
 void FlutterVideoRenderer::OnFrame(scoped_refptr<RTCVideoFrame> frame) {
 #if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
-  // A relay track delivers encoded frames. Do not let them reach the texture;
-  // the passthrough stream has no local preview.
+  // Encoded frames must not reach the texture: passthrough has no preview.
   if (frame.get() == nullptr || frame->is_encoded()) {
     return;
   }

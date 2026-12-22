@@ -86,8 +86,6 @@ struct RelayStats {
   std::string codec;
 };
 
-// --- AV1 bitstream helpers -------------------------------------------------
-
 // Reads bits from the MSB of the first byte, as AV1 does.
 class BitReader {
  public:
@@ -337,10 +335,8 @@ struct Av1FrameInfo {
   int height = 0;
 };
 
-// Finds the first frame header in the OBU stream and reports whether it starts
-// a key frame, and reads the resolution from a sequence header when the frame
-// carries one. `width` and `height` are left at 0 when no sequence header is
-// present.
+// Reports whether the first frame header in the OBU stream starts a key frame,
+// and reads the sequence header resolution when the frame carries one.
 bool InspectAv1Frame(const uint8_t* data, size_t size, Av1FrameInfo* info) {
   bool saw_frame_header = false;
   size_t offset = 0;
@@ -384,10 +380,7 @@ bool InspectAv1Frame(const uint8_t* data, size_t size, Av1FrameInfo* info) {
   return saw_frame_header;
 }
 
-// --- Opus helpers ----------------------------------------------------------
-
-// Samples of one Opus frame at 48 kHz, derived from the TOC configuration.
-// Returns 0 for an unknown configuration.
+// Samples of one Opus frame at 48 kHz from the TOC configuration; 0 unknown.
 int OpusFrameSamples(uint8_t config) {
   static constexpr int kSilk[4] = {480, 960, 1920, 2880};   // 10/20/40/60 ms
   static constexpr int kHybrid[2] = {480, 960};             // 10/20 ms
@@ -427,11 +420,6 @@ int OpusPacketSamples(const uint8_t* data, size_t size) {
   return frame_samples * frames;
 }
 
-// State shared by the receiver callbacks and the platform-thread API. The
-// callbacks can run on the network thread, so every field is guarded by the
-// mutex. Stop() detaches the sources before the relay is freed; a callback that
-// already copied a source reference is harmless because it checks `stopped_`
-// again before pushing a frame.
 struct PendingVideoFrame {
   scoped_refptr<RTCVideoFrame> frame;
   uint32_t rtp_timestamp;
@@ -456,6 +444,11 @@ class RelayKeyFrameSink : public RTCKeyFrameRequestSink {
   std::weak_ptr<RelaySink> sink_;
 };
 
+// State shared by the receiver callbacks and the platform-thread API. The
+// callbacks can run on the network thread, so every field is guarded by the
+// mutex. Stop() detaches the sources before the relay is freed; a callback that
+// already copied a source reference is harmless because it checks `stopped_`
+// again before pushing a frame.
 class RelaySink : public std::enable_shared_from_this<RelaySink> {
  public:
   RelaySink(const std::string& relay_id,
@@ -549,21 +542,14 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         return;
       }
       if (width <= 0 || height <= 0) {
-        // Only a frame that carries its own parameter set reports a resolution
-        // in the RTP metadata (an H.264 SPS or an AV1 sequence header), so
-        // every delta frame arrives with 0x0. The stream is forwarded
-        // unchanged, so the size of the last relayed frame is the correct one;
-        // without the fallback CreateEncoded() fails and every delta frame is
-        // dropped.
+        // Delta frames report 0x0; reuse the size of the last relayed frame,
+        // otherwise CreateEncoded() drops every delta frame.
         width = stats_.width;
         height = stats_.height;
       }
       if (relay_policy::ShouldWaitForKeyFrame(dropping_frames_, is_key_frame,
                                               width, height, stats_.width,
                                               stats_.height)) {
-        // The sender switched its stream parameters: the parameter sets of the
-        // new stream travel with the next key frame, so nothing from the new
-        // stream can be relayed before it.
         dropping_frames_ = true;
         if (!logged_resolution_change_) {
           logged_resolution_change_ = true;
@@ -978,9 +964,8 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
   bool seen_key_frame_ = false;
   bool logged_unsupported_codec_ = false;
   bool logged_large_audio_packet_ = false;
-  // Frames are skipped while the stream switched resolution without carrying
-  // its parameter sets yet; cleared by the next key frame. Reported once per
-  // episode so the drop counter can be read in the log.
+  // Set while the stream switched parameters; cleared by the next key frame.
+  // Logged once per episode so the drop counter stays readable in the log.
   bool dropping_frames_ = false;
   bool logged_resolution_change_ = false;
   // Reported once when CreateEncoded() first refuses a frame, so a stream that
@@ -1213,8 +1198,6 @@ void FlutterEncodedRelay::CreateEncodedRelay(
 
   receiver->SetEncodedVideoFrameObserver(observer.get());
   if (preview_enabled) {
-    // The decoder starts at a key frame. Best effort: OBS ignores PLI but
-    // emits a key frame every one to two seconds.
     receiver->RequestKeyFrame();
   }
   if (audio_receiver.get()) {
@@ -1371,8 +1354,6 @@ void FlutterEncodedRelay::GetDisplayMediaFromEncodedRelay(
   const std::string relay_id =
       source_id.substr(sizeof(kEncodedRelaySourcePrefix) - 1);
 
-  // The relay forwards the sender's encoded stream unchanged, so these
-  // constraints cannot be honoured.
   const EncodableMap video = findMap(constraints, "video");
   const bool wants_audio = WantsAudio(constraints);
   if (video.find(EncodableValue("cursor")) != video.end()) {
