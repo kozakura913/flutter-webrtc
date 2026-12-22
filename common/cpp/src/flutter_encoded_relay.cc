@@ -37,6 +37,7 @@ namespace {
 bool IsEncodedRelayMethodName(const std::string& name) {
   return name == "createEncodedRelay" || name == "encodedRelayGetStats" ||
          name == "encodedRelayRequestKeyFrame" ||
+         name == "encodedRelaySetPreviewEnabled" ||
          name == "disposeEncodedRelay";
 }
 
@@ -1037,6 +1038,10 @@ struct FlutterEncodedRelay::RelayState {
   std::shared_ptr<RelaySink> sink;
   std::vector<scoped_refptr<RTCVideoTrack>> tracks;
   std::vector<scoped_refptr<RTCAudioTrack>> audio_tracks;
+  // Whether the receiver also decodes the relayed frames for preview. Only
+  // the platform thread reads and writes it; the effective switch lives
+  // inside the receiver's frame transformer.
+  bool preview_enabled = false;
 };
 
 #else
@@ -1089,6 +1094,8 @@ bool FlutterEncodedRelay::HandleEncodedRelayMethodCall(
     EncodedRelayGetStats(params, std::move(result));
   } else if (name == "encodedRelayRequestKeyFrame") {
     RequestKeyFrame(params, std::move(result));
+  } else if (name == "encodedRelaySetPreviewEnabled") {
+    SetPreviewEnabledMethod(params, std::move(result));
   } else if (name == "disposeEncodedRelay") {
     DisposeRelayMethod(params, std::move(result));
   }
@@ -1192,7 +1199,24 @@ void FlutterEncodedRelay::CreateEncodedRelay(
   state->observer = observer;
   state->sink = sink;
 
+  bool preview_enabled = false;
+  auto preview_it = params.find(EncodableValue("previewEnabled"));
+  if (preview_it != params.end() && TypeIs<bool>(preview_it->second)) {
+    preview_enabled = GetValue<bool>(preview_it->second);
+  }
+  state->preview_enabled = preview_enabled;
+  // Set the flag before the observer exists so that creating the receiver's
+  // frame transformer picks it up.
+  if (preview_enabled) {
+    receiver->SetEncodedVideoFrameDecodingEnabled(true);
+  }
+
   receiver->SetEncodedVideoFrameObserver(observer.get());
+  if (preview_enabled) {
+    // The decoder starts at a key frame. Best effort: OBS ignores PLI but
+    // emits a key frame every one to two seconds.
+    receiver->RequestKeyFrame();
+  }
   if (audio_receiver.get()) {
     audio_receiver->SetEncodedAudioFrameObserver(observer.get());
   }
@@ -1270,6 +1294,47 @@ void FlutterEncodedRelay::RequestKeyFrame(
     return;
   }
   receiver->RequestKeyFrame();
+  result->Success();
+#else
+  (void)params;
+  result->Error("EncodedRelayUnsupported",
+                "This build does not include encoded relay support");
+#endif
+}
+
+void FlutterEncodedRelay::SetPreviewEnabledMethod(
+    const EncodableMap& params,
+    std::unique_ptr<MethodResultProxy> result) {
+#if defined(FLUTTER_WEBRTC_ENCODED_RELAY)
+  auto enabled_it = params.find(EncodableValue("enabled"));
+  if (enabled_it == params.end() || !TypeIs<bool>(enabled_it->second)) {
+    result->Error("encodedRelaySetPreviewEnabledFailed",
+                  "enabled must be a bool");
+    return;
+  }
+  const bool enabled = GetValue<bool>(enabled_it->second);
+
+  const std::string relay_id = findString(params, "relayId");
+  scoped_refptr<RTCRtpReceiver> receiver;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = relays_.find(relay_id);
+    if (it != relays_.end()) {
+      receiver = it->second->receiver;
+      it->second->preview_enabled = enabled;
+    }
+  }
+  if (!receiver.get()) {
+    result->Error("encodedRelaySetPreviewEnabledFailed", "relay is null");
+    return;
+  }
+  receiver->SetEncodedVideoFrameDecodingEnabled(enabled);
+  if (enabled) {
+    // Resume at a key frame. Best effort: OBS ignores PLI but emits a key
+    // frame every one to two seconds, so a freshly enabled preview may take
+    // a moment and can briefly look broken until one arrives.
+    receiver->RequestKeyFrame();
+  }
   result->Success();
 #else
   (void)params;
@@ -1467,7 +1532,9 @@ void FlutterEncodedRelay::DisposeRelay(const std::string& relay_id,
 
   // SetEncodedVideoFrameObserver(nullptr) must return before the observer and
   // the sink are released; patch 01 holds a lock while invoking the observer.
+  // Clear the preview flag first so no frame is decoded after detach.
   if (state->receiver.get()) {
+    state->receiver->SetEncodedVideoFrameDecodingEnabled(false);
     state->receiver->SetEncodedVideoFrameObserver(nullptr);
   }
   if (state->audio_receiver.get()) {

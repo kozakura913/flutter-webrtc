@@ -8,6 +8,7 @@ import 'package:flutter_webrtc/src/native/encoded_relay_impl.dart';
 import 'package:flutter_webrtc/src/native/media_stream_track_impl.dart';
 import 'package:flutter_webrtc/src/native/rtc_peerconnection_impl.dart';
 import 'package:flutter_webrtc/src/native/rtc_rtp_receiver_impl.dart';
+import 'package:flutter_webrtc/src/web/encoded_relay_impl.dart' as web;
 
 const _peerConnectionId = 'pc-relay-test';
 const _receiverId = 'receiver-relay-test';
@@ -28,9 +29,11 @@ void main() {
   Map<dynamic, dynamic>? createArguments;
   Map<dynamic, dynamic>? statsArguments;
   Map<dynamic, dynamic>? keyFrameArguments;
+  Map<dynamic, dynamic>? previewArguments;
   Map<dynamic, dynamic>? disposeArguments;
   bool supported = true;
   bool failSupportCheck = false;
+  bool failSetPreview = false;
   Map<String, dynamic> stats = <String, dynamic>{
     'frames': 10,
     'keyFrames': 1,
@@ -47,9 +50,11 @@ void main() {
     createArguments = null;
     statsArguments = null;
     keyFrameArguments = null;
+    previewArguments = null;
     disposeArguments = null;
     supported = true;
     failSupportCheck = false;
+    failSetPreview = false;
 
     methodChannel.setMockMethodCallHandler((MethodCall methodCall) async {
       calls.add(methodCall.method);
@@ -70,6 +75,15 @@ void main() {
           return stats;
         case 'encodedRelayRequestKeyFrame':
           keyFrameArguments = arguments as Map<dynamic, dynamic>;
+          return null;
+        case 'encodedRelaySetPreviewEnabled':
+          if (failSetPreview) {
+            throw PlatformException(
+              code: 'encodedRelaySetPreviewEnabledFailed',
+              message: 'relay is null',
+            );
+          }
+          previewArguments = arguments as Map<dynamic, dynamic>;
           return null;
         case 'disposeEncodedRelay':
           disposeArguments = arguments as Map<dynamic, dynamic>;
@@ -151,6 +165,7 @@ void main() {
     expect(createArguments, <String, dynamic>{
       'peerConnectionId': _peerConnectionId,
       'receiverId': _receiverId,
+      'previewEnabled': false,
     });
     expect(calls, contains('relayEvent:listen'));
   });
@@ -167,6 +182,7 @@ void main() {
       'peerConnectionId': _peerConnectionId,
       'receiverId': _receiverId,
       'audioReceiverId': 'audio-receiver-test',
+      'previewEnabled': false,
     });
 
     await relay.dispose();
@@ -286,6 +302,77 @@ void main() {
     expect(keyFrameArguments, <String, dynamic>{'relayId': _relayId});
 
     await relay.dispose();
+  });
+
+  test('create defaults the preview to off', () async {
+    final relay = await createRelay();
+
+    expect(relay.previewEnabled, isFalse);
+
+    await relay.dispose();
+  });
+
+  test('create passes previewEnabled and reflects it in the getter', () async {
+    final relay = await EncodedRelay.create(
+      newPeerConnection(),
+      newReceiver(),
+      previewEnabled: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(createArguments, <String, dynamic>{
+      'peerConnectionId': _peerConnectionId,
+      'receiverId': _receiverId,
+      'previewEnabled': true,
+    });
+    expect(relay.previewEnabled, isTrue);
+
+    await relay.dispose();
+  });
+
+  test('setPreviewEnabled passes the args and updates the getter', () async {
+    final relay = await createRelay();
+
+    await relay.setPreviewEnabled(true);
+    expect(previewArguments, <String, dynamic>{
+      'relayId': _relayId,
+      'enabled': true,
+    });
+    expect(relay.previewEnabled, isTrue);
+
+    await relay.setPreviewEnabled(false);
+    expect(previewArguments, <String, dynamic>{
+      'relayId': _relayId,
+      'enabled': false,
+    });
+    expect(relay.previewEnabled, isFalse);
+
+    await relay.dispose();
+  });
+
+  test('setPreviewEnabled keeps the last state when the call fails', () async {
+    final relay = await createRelay();
+    failSetPreview = true;
+
+    await expectLater(relay.setPreviewEnabled(true), throwsA(isA<String>()));
+    expect(relay.previewEnabled, isFalse);
+
+    await relay.dispose();
+  });
+
+  test('the web stub matches the native api shape', () async {
+    await expectLater(
+      web.EncodedRelay.create(newPeerConnection(), newReceiver()),
+      throwsA(isA<UnsupportedError>()),
+    );
+    await expectLater(
+      web.EncodedRelay.create(
+        newPeerConnection(),
+        newReceiver(),
+        previewEnabled: true,
+      ),
+      throwsA(isA<UnsupportedError>()),
+    );
   });
 
   test('dispose cancels the event subscription and is idempotent', () async {

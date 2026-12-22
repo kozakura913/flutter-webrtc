@@ -33,6 +33,7 @@ class EncodedRelay {
       StreamController<EncodedRelayEvent>.broadcast();
   StreamSubscription<dynamic>? _eventSubscription;
   bool _disposed = false;
+  bool _previewEnabled = false;
 
   /// Whether the native build includes encoded relay support.
   static Future<bool> isSupported() async {
@@ -55,12 +56,17 @@ class EncodedRelay {
   ///
   /// [audioReceiver] relays an Opus track from the same peer connection.
   ///
+  /// [previewEnabled] additionally feeds the relayed video frames to the
+  /// receiver's own decoder so its remote media track renders while the
+  /// relay runs. See [setPreviewEnabled].
+  ///
   /// Throws [UnsupportedError] when the native build does not include the
   /// feature.
   static Future<EncodedRelay> create(
     RTCPeerConnection pc,
     RTCRtpReceiver receiver, {
     RTCRtpReceiver? audioReceiver,
+    bool previewEnabled = false,
   }) async {
     if (!await isSupported()) {
       throw UnsupportedError(
@@ -105,13 +111,16 @@ class EncodedRelay {
           'receiverId': receiver.receiverId,
           if (audioReceiver != null)
             'audioReceiverId': audioReceiver.receiverId,
+          'previewEnabled': previewEnabled,
         },
       );
       final relayId = response['relayId'];
       if (relayId is! String || relayId.isEmpty) {
         throw StateError('createEncodedRelay returned no relayId');
       }
-      return EncodedRelay._(relayId);
+      final relay = EncodedRelay._(relayId);
+      relay._previewEnabled = previewEnabled;
+      return relay;
     } on PlatformException catch (e) {
       throw 'Unable to EncodedRelay::create: ${e.message}';
     }
@@ -159,6 +168,36 @@ class EncodedRelay {
       );
     } on PlatformException catch (e) {
       throw 'Unable to EncodedRelay::requestKeyFrame: ${e.message}';
+    }
+  }
+
+  /// Whether the receiver also decodes the relayed video frames (diagnostic
+  /// copy of the last [setPreviewEnabled] state).
+  bool get previewEnabled => _previewEnabled;
+
+  /// Turns decoding of the relayed video frames on and off for the
+  /// receiver's own remote media track, so an `RTCVideoRenderer` can show
+  /// what the relay is forwarding without pausing the relay itself.
+  ///
+  /// Decoding costs CPU for every frame while it is on: enable it only
+  /// while a preview widget is really visible, and turn it off otherwise.
+  /// Turning it off stops the decoder but does not destroy it; turning it
+  /// on again requests a key frame, and frames before the next key frame
+  /// can be missing or garbled. OBS ignores PLI and emits a key frame
+  /// every one to two seconds, so the first preview frame can take a
+  /// moment.
+  ///
+  /// The switch belongs to the receiver: two relays on one receiver are
+  /// not supported and the last call wins.
+  Future<void> setPreviewEnabled(bool enabled) async {
+    try {
+      await WebRTC.invokeMethod(
+        'encodedRelaySetPreviewEnabled',
+        <String, dynamic>{'relayId': _id, 'enabled': enabled},
+      );
+      _previewEnabled = enabled;
+    } on PlatformException catch (e) {
+      throw 'Unable to EncodedRelay::setPreviewEnabled: ${e.message}';
     }
   }
 

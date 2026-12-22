@@ -13,6 +13,7 @@ class EncodedRelay {
     RTCPeerConnection pc,
     RTCRtpReceiver receiver, {
     RTCRtpReceiver? audioReceiver,
+    bool previewEnabled = false,
   }) async {
     throw UnsupportedError('EncodedRelay is not supported on the web');
   }
@@ -30,6 +31,13 @@ class EncodedRelay {
   }
 
   Future<void> requestKeyFrame() async {
+    throw UnsupportedError('EncodedRelay is not supported on the web');
+  }
+
+  bool get previewEnabled =>
+      throw UnsupportedError('EncodedRelay is not supported on the web');
+
+  Future<void> setPreviewEnabled(bool enabled) async {
     throw UnsupportedError('EncodedRelay is not supported on the web');
   }
 

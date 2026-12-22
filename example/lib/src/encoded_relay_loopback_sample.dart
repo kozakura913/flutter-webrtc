@@ -10,6 +10,10 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 /// (see [EncodedRelay.create]). The relay sources are used as a local screen
 /// share on PC3, which sends them to PC4. Neither the frames nor the audio
 /// packets are decoded or re-encoded on the relay path.
+///
+/// The middle tile renders PC2's remote track: the switch turns
+/// [EncodedRelay.setPreviewEnabled] on, so the relay keeps forwarding while
+/// the receiver's own decoder renders the same stream.
 class EncodedRelayLoopbackSample extends StatefulWidget {
   static const String tag = 'encoded_relay_loopback_sample';
 
@@ -21,6 +25,7 @@ class EncodedRelayLoopbackSample extends StatefulWidget {
 class _EncodedRelayLoopbackSampleState
     extends State<EncodedRelayLoopbackSample> {
   final RTCVideoRenderer _sourceRenderer = RTCVideoRenderer();
+  final RTCVideoRenderer _previewRenderer = RTCVideoRenderer();
   final RTCVideoRenderer _outputRenderer = RTCVideoRenderer();
 
   RTCPeerConnection? _pc1;
@@ -30,6 +35,8 @@ class _EncodedRelayLoopbackSampleState
 
   MediaStream? _captureStream;
   MediaStream? _relayStream;
+  MediaStream? _pc2Stream;
+  String? _pc2TrackId;
   EncodedRelay? _relay;
   RTCRtpReceiver? _pc2AudioReceiver;
   StreamSubscription<EncodedRelayEvent>? _relayEvents;
@@ -39,6 +46,7 @@ class _EncodedRelayLoopbackSampleState
   bool _running = false;
   bool _stopping = false;
   bool _relayCreated = false;
+  bool _previewOn = false;
 
   static const Map<String, dynamic> _configuration = <String, dynamic>{
     'iceServers': <dynamic>[],
@@ -66,12 +74,14 @@ class _EncodedRelayLoopbackSampleState
   void dispose() {
     _stop();
     _sourceRenderer.dispose();
+    _previewRenderer.dispose();
     _outputRenderer.dispose();
     super.dispose();
   }
 
   Future<void> _initRenderers() async {
     await _sourceRenderer.initialize();
+    await _previewRenderer.initialize();
     await _outputRenderer.initialize();
   }
 
@@ -106,6 +116,8 @@ class _EncodedRelayLoopbackSampleState
     _running = true;
     _relayCreated = false;
     _pc2AudioReceiver = null;
+    _pc2Stream = null;
+    _pc2TrackId = null;
     _setStatus('Creating peer connections...');
 
     try {
@@ -158,6 +170,10 @@ class _EncodedRelayLoopbackSampleState
       return;
     }
     _relayCreated = true;
+    // Keep the remote track of the receiver the relay takes over: with
+    // preview decoding the same track renders the relayed stream.
+    _pc2Stream = event.streams.isNotEmpty ? event.streams.first : null;
+    _pc2TrackId = event.track.id;
 
     // The relay fixes its audio receiver when it is created, so give the audio
     // track of the same offer a moment to arrive.
@@ -172,6 +188,9 @@ class _EncodedRelayLoopbackSampleState
       );
       _relay = relay;
       _relayEvents = relay.events.listen(_onRelayEvent);
+      if (_previewOn) {
+        await _attachPreview();
+      }
 
       _statsTimer?.cancel();
       _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
@@ -216,6 +235,54 @@ class _EncodedRelayLoopbackSampleState
     _outputRenderer.srcObject =
         event.streams.isNotEmpty ? event.streams.first : null;
     _setStatus('Relay stream is playing on PC4.');
+  }
+
+  /// Renders the remote track of the receiver the relay reads, and turns
+  /// relay preview decoding on. Decoding costs CPU for every frame, so a
+  /// real application keeps it on only while the preview widget is visible.
+  Future<void> _attachPreview() async {
+    final relay = _relay;
+    final trackId = _pc2TrackId;
+    if (relay == null || trackId == null) {
+      return;
+    }
+    final stream = _pc2Stream;
+    if (stream != null) {
+      _previewRenderer.srcObject = stream;
+    } else {
+      // Offers without msid leave event.streams empty: render the track
+      // by id.
+      await _previewRenderer.setSrcObject(stream: null, trackId: trackId);
+    }
+    try {
+      await relay.setPreviewEnabled(true);
+    } catch (e) {
+      _setStatus('Failed to enable the preview: $e');
+    }
+  }
+
+  Future<void> _detachPreview() async {
+    _previewRenderer.srcObject = null;
+    final relay = _relay;
+    if (relay == null) {
+      return;
+    }
+    try {
+      await relay.setPreviewEnabled(false);
+    } catch (e) {
+      _setStatus('Failed to disable the preview: $e');
+    }
+  }
+
+  Future<void> _onPreviewToggled(bool value) async {
+    setState(() {
+      _previewOn = value;
+    });
+    if (value) {
+      await _attachPreview();
+    } else {
+      await _detachPreview();
+    }
   }
 
   void _onRelayEvent(EncodedRelayEvent event) {
@@ -319,6 +386,7 @@ class _EncodedRelayLoopbackSampleState
     _relay = null;
 
     _sourceRenderer.srcObject = null;
+    _previewRenderer.srcObject = null;
     _outputRenderer.srcObject = null;
 
     await _relayStream?.dispose();
@@ -363,6 +431,23 @@ class _EncodedRelayLoopbackSampleState
                     children: <Widget>[
                       const Text('PC1 source'),
                       Expanded(child: RTCVideoView(_sourceRenderer)),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    children: <Widget>[
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          const Text('PC2 preview'),
+                          Switch(
+                            value: _previewOn,
+                            onChanged: _onPreviewToggled,
+                          ),
+                        ],
+                      ),
+                      Expanded(child: RTCVideoView(_previewRenderer)),
                     ],
                   ),
                 ),

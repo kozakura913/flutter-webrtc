@@ -1,6 +1,15 @@
 
 # Changelog
 
+[Unreleased]
+
+* feat(desktop/linux): render an encoded relay's input as the receiver's own
+  remote track. `EncodedRelay.create` takes `previewEnabled` and
+  `EncodedRelay.setPreviewEnabled(bool)` toggles decoding of the relayed
+  frames on the receiver while the relay keeps forwarding (patched
+  libwebrtc m150.7871.09-p12). `RTCVideoRenderer.setSrcObject` renders a
+  remote track by `trackId` when the offer carries no stream.
+
 [1.7.0] - 2026-11-27
 
 * feat: forward the selected candidate pair change on native platforms, with usernameFragment on ICE candidates (#2292)

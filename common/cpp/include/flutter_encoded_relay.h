@@ -23,6 +23,10 @@ namespace flutter_webrtc_plugin {
 // defined. Without it the class still exists so FlutterWebRTC can dispatch
 // encodedRelayIsSupported (which returns false) and report a clear error for
 // the other methods.
+//
+// encodedRelaySetPreviewEnabled switches decoding of the relayed video
+// frames on the receiver's own decoder, so the receiver's remote media
+// track can be rendered while the relay keeps forwarding.
 class FlutterEncodedRelay {
  public:
   explicit FlutterEncodedRelay(FlutterWebRTCBase* base);
@@ -74,6 +78,10 @@ class FlutterEncodedRelay {
                             std::unique_ptr<MethodResultProxy> result);
   void RequestKeyFrame(const EncodableMap& params,
                        std::unique_ptr<MethodResultProxy> result);
+  // Turns decoding of the relayed video frames on and off for the receiver's
+  // own media track (preview). Named away from any helper of the same shape.
+  void SetPreviewEnabledMethod(const EncodableMap& params,
+                               std::unique_ptr<MethodResultProxy> result);
   void DisposeRelayMethod(const EncodableMap& params,
                           std::unique_ptr<MethodResultProxy> result);
 
