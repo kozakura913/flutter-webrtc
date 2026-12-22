@@ -7,8 +7,7 @@
 //     every `RTCRtpSender::SetParameters()` against the modes advertised by the
 //     negotiated codec. The AV1 format this factory adds used to advertise
 //     none, so every setParameters() that carried a mode was refused with
-//     INVALID_MODIFICATION, and an application could never switch livekit's
-//     L1T3 screen-share encoding to the L1T1 the relay is able to forward.
+//     INVALID_MODIFICATION.
 //   * `QueryCodecSupport()` is asked by
 //     `FallbackToDefaultScalabilityModeIfNotSupported()`
 //     (media/engine/webrtc_video_engine.cc) in `SetCodec()` and
@@ -90,8 +89,6 @@ bool Advertises(const SdpVideoFormat& format, const std::string& mode) {
                      });
 }
 
-// One encoding with the given `scalabilityMode`, the shape a
-// `RTCRtpSender::SetParameters()` call carries.
 RtpParameters ParametersWithMode(const std::optional<std::string>& mode) {
   RtpParameters parameters;
   RtpEncodingParameters encoding;
@@ -115,10 +112,8 @@ int main() {
   Check(Advertises(*av1, "L1T1"), "the AV1 format advertises L1T1");
   Check(!Advertises(*av1, "L1T3"), "the AV1 format does not advertise L1T3");
 
-  // `SelectSendVideoCodecs()` (media/engine/webrtc_video_engine.cc) chooses
-  // the sender codec from GetImplementations(), not GetSupportedFormats().
-  // AV1 missing there means the offer advertises AV1 but the sender falls back
-  // to VP8/VP9.
+  // `SelectSendVideoCodecs()` picks the sender codec from
+  // GetImplementations(), not GetSupportedFormats().
   const std::vector<SdpVideoFormat> implementations =
       factory.GetImplementations();
   const SdpVideoFormat* av1_implementation = FindAv1Format(implementations);

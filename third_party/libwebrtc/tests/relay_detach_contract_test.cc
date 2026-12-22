@@ -12,10 +12,8 @@
 // passing nullptr. It keeps the transformer installed and lets
 // EncodedFrameTransformer pass frames back to the decoder instead.
 //
-// The test drives RTCRtpReceiverImpl through a fake RtpReceiverInterface, so
-// it needs neither a peer connection nor an audio device. It compiles against
-// both the old and the current patch; with the old patch the detach call
-// reaches SetFrameTransformer(nullptr) and the test fails.
+// The test compiles against both the old and the current patch; with the old
+// patch the detach call reaches SetFrameTransformer(nullptr) and it fails.
 
 #include "src/rtc_rtp_receiver_impl.h"
 
@@ -78,8 +76,6 @@ class FakeRtpReceiver : public webrtc::RtpReceiverInterface {
     last_transformer = transformer;
   }
 
-  // How many times a transformer was installed, and how many of those calls
-  // passed nullptr.
   int install_count = 0;
   int null_installs = 0;
   webrtc::scoped_refptr<webrtc::FrameTransformerInterface> last_transformer;
@@ -130,7 +126,6 @@ int main() {
   TestVideoObserver video_observer;
   TestAudioObserver audio_observer;
 
-  // Attaching an observer installs the transformer, as before.
   receiver->SetEncodedVideoFrameObserver(&video_observer);
   Check(fake_receiver->install_count == 1, "video observer installs once");
   Check(fake_receiver->last_transformer.get() != nullptr,
@@ -139,7 +134,6 @@ int main() {
   webrtc::scoped_refptr<webrtc::FrameTransformerInterface> transformer =
       fake_receiver->last_transformer;
 
-  // The second media type reuses the same transformer.
   receiver->SetEncodedAudioFrameObserver(&audio_observer);
   Check(fake_receiver->null_installs == 0, "no null transformer so far");
   Check(fake_receiver->last_transformer == transformer,
@@ -155,14 +149,11 @@ int main() {
   Check(fake_receiver->last_transformer == transformer,
         "the transformer stays installed after detach");
 
-  // Attaching again works, and the same receiver instance is reused, so no
-  // receiver is left without a transformer in between.
   receiver->SetEncodedVideoFrameObserver(&video_observer);
   Check(fake_receiver->null_installs == 0, "re-attach installs no null");
   Check(fake_receiver->last_transformer == transformer,
         "re-attach installs the same transformer");
 
-  // A receiver that never had an observer must not get a transformer either.
   webrtc::scoped_refptr<FakeRtpReceiver> unused_receiver =
       webrtc::make_ref_counted<FakeRtpReceiver>();
   libwebrtc::scoped_refptr<libwebrtc::RTCRtpReceiver> untouched =

@@ -15,9 +15,6 @@
 //   - the audio path and the detach pass-through path are unaffected;
 //   - a flag set before the transformer exists is applied when the observer
 //     installs it.
-//
-// Like the detach tests this drives the wrapper directly through fakes, so it
-// needs neither a peer connection nor an audio device.
 
 #include "src/rtc_rtp_receiver_impl.h"
 
@@ -42,10 +39,8 @@
 #include "rtc_rtp_receiver.h"
 
 namespace webrtc {
-// The frame interfaces need the passkey that only a short list of classes may
-// create, see the friend declarations in api/frame_transformer_interface.h.
-// This helper borrows one of those names: libwebrtc's own test classes of the
-// same name are not part of the shipped library, so the name is free here.
+// Borrows a friend-allowed name to create the frame-interface passkey; the
+// same trick as in relay_detach_passthrough_test.cc.
 class MockTransformableFrame {
  public:
   static TransformableFrameInterface::Passkey CreatePasskey() {
@@ -70,7 +65,6 @@ void Check(bool condition, const char* what) {
 constexpr uint32_t kSsrc = 0x1234;
 constexpr uint8_t kPayload[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0xAB};
 
-// A received H.264 frame as it reaches the transformer.
 class FakeVideoFrame : public webrtc::TransformableVideoFrameInterface {
  public:
   FakeVideoFrame()
@@ -111,7 +105,6 @@ class FakeVideoFrame : public webrtc::TransformableVideoFrameInterface {
   }();
 };
 
-// A received Opus frame as it reaches the transformer.
 class FakeAudioFrame : public webrtc::TransformableAudioFrameInterface {
  public:
   FakeAudioFrame()
@@ -145,8 +138,6 @@ class FakeAudioFrame : public webrtc::TransformableAudioFrameInterface {
   std::optional<uint8_t> AudioLevel() const override { return std::nullopt; }
 };
 
-// The receiver's decoder callback: a video frame that arrives here is on its
-// way to the decoder.
 class RecordingSink : public webrtc::TransformedFrameCallback {
  public:
   void OnTransformedFrame(
@@ -199,8 +190,6 @@ class RecordingAudioObserver : public libwebrtc::RTCEncodedAudioFrameObserver {
   int frames = 0;
 };
 
-// Stands in for the receiver that libwebrtc would hand the wrapper. It records
-// what the wrapper does with the frame transformer.
 class FakeRtpReceiver : public webrtc::RtpReceiverInterface {
  public:
   std::string id() const override { return "fake-receiver"; }
@@ -258,16 +247,12 @@ int main() {
   OrderingObserver observer(sink.get());
   RecordingAudioObserver audio_observer;
 
-  // Observer set, decoding off (the default): the decoder callback stays
-  // silent and the observer sees every frame.
   transformer->SetVideoObserver(&observer);
   transformer->Transform(std::make_unique<FakeVideoFrame>());
   Check(observer.frames == 1, "the observer receives the first frame");
   Check(sink->video_frames == 0,
         "decoding is off by default while the observer is set");
 
-  // Turning decoding on: both the observer and the decoder callback get the
-  // frame exactly once, and the observer runs first.
   transformer->SetDecodeVideoFrames(true);
   transformer->Transform(std::make_unique<FakeVideoFrame>());
   Check(observer.frames == 2, "the observer still receives every frame");
@@ -275,21 +260,17 @@ int main() {
   Check(observer.sink_frames_at_call == 0,
         "the observer runs before the decoder callback");
 
-  // The switch does not touch audio: the audio observer keeps consuming.
   transformer->SetAudioObserver(&audio_observer);
   transformer->Transform(std::make_unique<FakeAudioFrame>());
   Check(audio_observer.frames == 1, "the audio observer receives the frame");
   Check(sink->audio_frames == 0,
         "preview decoding does not forward audio frames");
 
-  // Turning it off again stops the decoder callbacks while the observer
-  // keeps running.
   transformer->SetDecodeVideoFrames(false);
   transformer->Transform(std::make_unique<FakeVideoFrame>());
   Check(observer.frames == 3, "the observer keeps receiving after off");
   Check(sink->video_frames == 1, "decoding stops when switched off");
 
-  // Detaching the observers resumes the untouched pass-through path.
   transformer->SetVideoObserver(nullptr);
   transformer->SetAudioObserver(nullptr);
   transformer->Transform(std::make_unique<FakeVideoFrame>());
@@ -308,8 +289,6 @@ int main() {
   transformer->SetVideoObserver(nullptr);
 
   // --- receiver wrapper level ---------------------------------------------
-  // The flag is set before any observer installs the transformer; creating
-  // the transformer must apply the saved flag.
   webrtc::scoped_refptr<FakeRtpReceiver> fake_receiver =
       webrtc::make_ref_counted<FakeRtpReceiver>();
   libwebrtc::scoped_refptr<libwebrtc::RTCRtpReceiver> receiver =
@@ -329,13 +308,11 @@ int main() {
   Check(sink->video_frames == 3,
         "the flag set before the transformer existed enables decoding");
 
-  // Switching off through the public API reaches the installed transformer.
   receiver->SetEncodedVideoFrameDecodingEnabled(false);
   installed->Transform(std::make_unique<FakeVideoFrame>());
   Check(receiver_observer.frames == 2, "the observer still receives");
   Check(sink->video_frames == 3, "the receiver switch off stops decoding");
 
-  // Detaching through the public API keeps the pass-through contract.
   receiver->SetEncodedVideoFrameObserver(nullptr);
   Check(fake_receiver->null_installs == 0, "detach installs no null");
   installed->Transform(std::make_unique<FakeVideoFrame>());

@@ -6,16 +6,7 @@ against the stage A bundle, so they exercise the code that ships in
 libwebrtc.so. They drive the receiver wrapper directly instead of setting up a
 peer connection, so they also run on a machine without an audio device (the
 wrapper's peer connection factory aborts when the ALSA device module cannot be
-initialized).
-
-  tests/relay_detach_contract_test.cc
-      Detaching the relay observer must not hand a nullptr to
-      SetFrameTransformer. Builds against the old and the current patch; with
-      the old patch it fails, which is the reported SIGSEGV.
-  tests/relay_detach_passthrough_test.cc
-      With no observer set, Transform() hands the frame back to the callback
-      the receiver registered. Only builds with the current patch, because the
-      old one has no pass-through to test.
+initialized). Each test file documents its own checks in its header.
 
 Usage:
   scripts/relay_detach_test.py

@@ -46,18 +46,9 @@ the two workflows apply the patches at build time.
   keeps stage A's glibc baseline instead of the build host's.
 - `scripts/verify.py`: compares exported symbols with the reference build.
 - `scripts/relay_detach_test.py`: builds and runs the native tests in `tests/`
-  against a bundle. They check how the receiver wrapper detaches the encoded
-  frame observer: it must never pass nullptr to `SetFrameTransformer`, and with
-  no observer set every frame has to come back through the callback the
-  receiver registered. `tests/relay_detach_contract_test.cc` also builds
-  against the pre-fix patch, where it fails.
-  `tests/av1_scalability_mode_test.cc` checks the AV1 scalability contract:
-  the format advertises L1T1, `QueryCodecSupport()` accepts L1T1 and refuses
-  L1T2/L1T3, and `CheckScalabilityModeValues()` accepts what the encoder can
-  forward. `tests/relay_preview_test.cc` checks the preview decoding switch:
-  the observer and the decoder callback each see every frame exactly once
-  when it is on and only the observer when it is off, and the audio and
-  detach paths stay untouched.
+  against a bundle; each test file documents what it checks in its header.
+  `tests/relay_detach_contract_test.cc` also builds against the pre-fix patch,
+  where it fails.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
 `artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent).

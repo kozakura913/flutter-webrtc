@@ -1,17 +1,14 @@
 // Test for EncodedFrameTransformer's pass-through path.
 //
-// A receiver can only have one frame transformer, and the transformer cannot
-// be removed again: at this WebRTC milestone the receiver builds a delegate
-// around whatever it is given and registers itself with it, so passing nullptr
-// crashes instead of uninstalling. Detaching the relay observer therefore keeps
-// the transformer installed, which is only safe if the transformer hands the
-// frames back to the receiver instead of dropping them.
+// The transformer cannot be uninstalled (crash rationale: see
+// relay_detach_contract_test.cc), so detaching keeps it installed; that is only
+// safe if it hands the frames back to the receiver instead of dropping them.
 //
-// That is what this test checks: the receiver registers its callbacks with
+// The receiver registers its callbacks with
 // RegisterTransformedFrameSinkCallback() (video) and
-// RegisterTransformedFrameCallback() (audio), and with no observer set every
-// frame has to come back through them. The observer path is checked in the
-// same run, including the metadata that the relay relays to Dart.
+// RegisterTransformedFrameCallback() (audio); with no observer set every frame
+// has to come back through them. The observer path and the metadata relayed to
+// Dart are checked in the same run.
 
 #include "src/rtc_rtp_receiver_impl.h"
 
@@ -63,7 +60,6 @@ void Check(bool condition, const char* what) {
 constexpr uint32_t kSsrc = 0x1234;
 constexpr uint8_t kPayload[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0xAB};
 
-// A received H.264 frame as it reaches the transformer.
 class FakeVideoFrame : public webrtc::TransformableVideoFrameInterface {
  public:
   FakeVideoFrame()
@@ -104,7 +100,6 @@ class FakeVideoFrame : public webrtc::TransformableVideoFrameInterface {
   }();
 };
 
-// A received Opus frame as it reaches the transformer.
 class FakeAudioFrame : public webrtc::TransformableAudioFrameInterface {
  public:
   FakeAudioFrame()

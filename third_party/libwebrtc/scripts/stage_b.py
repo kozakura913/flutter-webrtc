@@ -97,9 +97,8 @@ def clone_at(url: str, commit: str, dest: Path):
     if not (dest / ".git").is_dir():
         dest.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "--quiet", url, str(dest)])
-    # Pinned commits are not always reachable from the default branch (for
-    # example a merge commit from a release PR), so fetch the SHA explicitly
-    # instead of relying on the clone's branch history.
+    # Pinned commits are not always reachable from the default branch, so the
+    # SHA is fetched explicitly (see stage_a.clone_at for the reason).
     run(["git", "fetch", "--quiet", "origin", commit], cwd=dest)
     run(["git", "checkout", "--quiet", "--force", commit], cwd=dest)
     run(["git", "clean", "-qdf"], cwd=dest)
@@ -267,12 +266,10 @@ def compile_arguments(wrapper: Path, bundle: Path, flags: dict) -> list[str]:
 def prune_unknown_options(arguments: list[str], probe_source: Path) -> list[str]:
     """Drop options this clang does not know, without compiling for each one.
 
-    The recorded command line comes from Chromium's clang. Stage B may use a
-    different clang, so options that revision does not know have to go. Finding
-    them with the retry loop in run_with_unknown_option_retry costs a full
-    compile per option; a syntax-only pass over one source finds them cheaply.
-    Unknown-option messages are the only thing handled here: a real compile
-    error leaves the arguments untouched so the normal path reports it.
+    The retry loop in run_with_unknown_option_retry costs a full compile per
+    option; a syntax-only pass over one source finds them cheaply. Unknown
+    option messages are the only thing handled here: a real compile error
+    leaves the arguments untouched so the normal path reports it.
     """
     current = list(arguments)
     for _ in range(64):

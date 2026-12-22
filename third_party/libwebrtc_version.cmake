@@ -36,7 +36,6 @@ function(libwebrtc_resolve_paths third_party_dir)
   file(STRINGS "${_ini}" _lines)
   foreach(_line IN LISTS _lines)
     string(STRIP "${_line}" _line)
-    # Skip blanks, comments (# or ;) and section headers ([name]).
     if(_line STREQUAL "" OR _line MATCHES "^[#;]" OR _line MATCHES "^\\[.*\\]$")
       continue()
     endif()

@@ -68,9 +68,8 @@ class RecordingCallback : public webrtc::EncodedImageCallback {
 constexpr int64_t kBaseNtpMs = 1000000;
 
 // Ref-counted sink that counts key frame requests. The wrapper API takes a
-// ref-counted interface, not a std::function, because the shipped plugin is
-// compiled against libwebrtc.so with the system standard library and a
-// std::function would be read with the wrong layout.
+// ref-counted interface, not a std::function: the plugin and libwebrtc.so use
+// different standard libraries (see scripts/check_patch_api.py).
 class CountingKeyFrameSink : public libwebrtc::RTCKeyFrameRequestSink {
  public:
   explicit CountingKeyFrameSink(int* counter) : counter_(counter) {}
