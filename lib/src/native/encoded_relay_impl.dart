@@ -129,8 +129,7 @@ class EncodedRelay {
   /// Native relay id.
   String get id => _id;
 
-  /// Source id to pass to `getDisplayMedia` to create a local track fed by
-  /// this relay.
+  /// Source id to pass to `getDisplayMedia` for a track fed by this relay.
   String get displaySourceId => 'whip-relay:$_id';
 
   /// Relay lifecycle events.
@@ -177,18 +176,14 @@ class EncodedRelay {
 
   /// Turns decoding of the relayed video frames on and off for the
   /// receiver's own remote media track, so an `RTCVideoRenderer` can show
-  /// what the relay is forwarding without pausing the relay itself.
+  /// what the relay forwards without pausing it. Decoding costs CPU for every
+  /// frame: keep it on only while a preview widget is visible. Turning it off
+  /// stops the decoder without destroying it; turning it on requests a key
+  /// frame, and frames before the next one may be missing or garbled (OBS
+  /// ignores PLI and emits a key frame every one to two seconds).
   ///
-  /// Decoding costs CPU for every frame while it is on: enable it only
-  /// while a preview widget is really visible, and turn it off otherwise.
-  /// Turning it off stops the decoder but does not destroy it; turning it
-  /// on again requests a key frame, and frames before the next key frame
-  /// can be missing or garbled. OBS ignores PLI and emits a key frame
-  /// every one to two seconds, so the first preview frame can take a
-  /// moment.
-  ///
-  /// The switch belongs to the receiver: two relays on one receiver are
-  /// not supported and the last call wins.
+  /// The switch belongs to the receiver: two relays on one receiver are not
+  /// supported and the last call wins.
   Future<void> setPreviewEnabled(bool enabled) async {
     try {
       await WebRTC.invokeMethod(

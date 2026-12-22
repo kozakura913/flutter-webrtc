@@ -4,11 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flutter_webrtc/src/native/utils.dart';
 
-// Pins the contract of the `fieldTrials` initialize() option: the strings are
-// passed to the native side verbatim, inside the options map, on the single
-// `initialize` call that the `initialized` flag guards. Native code (common/
-// cpp) feeds them to InitializeWithFieldTrials(), so anything that changes
-// this shape silently drops the trials.
+// Pins the contract of the `fieldTrials` initialize() option: the strings reach
+// the native side verbatim, inside the options map, on a single initialize
+// call (common/cpp feeds them to InitializeWithFieldTrials()).
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 

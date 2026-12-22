@@ -90,16 +90,13 @@ class WebRTC {
   ///                     before the first peer connection is created.
   ///
   /// "fieldTrials": (Android/iOS/macOS/Windows/Linux) a list of raw field trial
-  ///                strings for experiments that have no named option here,
-  ///                each already in the "Group/Param:value,..." form libwebrtc
-  ///                parses (for example
-  ///                "WebRTC-CongestionWindow/DropFrame:false/", which stops the
-  ///                congestion-window frame dropping in VideoStreamEncoder and
-  ///                moves the pushback onto the bitrate instead). Like the two
-  ///                options above they are process global, so they have to be
-  ///                set before the first peer connection is created. Entries
-  ///                that libwebrtc cannot parse are reported by its own field
-  ///                trial parser and otherwise ignored.
+  ///                strings in the "Group/Param:value,..." form libwebrtc
+  ///                parses, for experiments that have no named option here (for
+  ///                example "WebRTC-CongestionWindow/DropFrame:false/"). Like
+  ///                the options above they are process global, so they have to
+  ///                be set before the first peer connection is created. Entries
+  ///                libwebrtc cannot parse are reported by its own parser and
+  ///                otherwise ignored.
   static Future<void> initialize({Map<String, dynamic>? options}) async {
     if (!initialized) {
       await _channel.invokeMethod<void>('initialize', <String, dynamic>{

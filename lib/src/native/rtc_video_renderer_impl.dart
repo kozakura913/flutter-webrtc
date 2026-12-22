@@ -71,9 +71,6 @@ class RTCVideoRenderer extends ValueNotifier<RTCVideoValue>
     }, test: (e) => e is PlatformException);
   }
 
-  /// Renders [stream] (optionally only the track [trackId]) in this
-  /// renderer.
-  ///
   /// A WHIP offer can omit the msid attribute, and then the `onTrack`
   /// event carries no stream. In that case pass `stream: null` together
   /// with the remote `trackId`: the track is looked up by id directly and

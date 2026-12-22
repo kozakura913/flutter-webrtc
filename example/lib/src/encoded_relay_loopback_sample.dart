@@ -237,9 +237,7 @@ class _EncodedRelayLoopbackSampleState
     _setStatus('Relay stream is playing on PC4.');
   }
 
-  /// Renders the remote track of the receiver the relay reads, and turns
-  /// relay preview decoding on. Decoding costs CPU for every frame, so a
-  /// real application keeps it on only while the preview widget is visible.
+  /// Renders the remote track of the receiver the relay reads.
   Future<void> _attachPreview() async {
     final relay = _relay;
     final trackId = _pc2TrackId;
@@ -250,8 +248,6 @@ class _EncodedRelayLoopbackSampleState
     if (stream != null) {
       _previewRenderer.srcObject = stream;
     } else {
-      // Offers without msid leave event.streams empty: render the track
-      // by id.
       await _previewRenderer.setSrcObject(stream: null, trackId: trackId);
     }
     try {
