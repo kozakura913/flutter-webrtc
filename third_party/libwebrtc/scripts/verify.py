@@ -94,6 +94,7 @@ def main() -> int:
         expected = (
             "SetEncodedVideoFrameObserver",
             "SetEncodedAudioFrameObserver",
+            "SetEncodedVideoFrameDecodingEnabled",
             "RequestKeyFrame",
             "CreateEncoded",
             "PassthroughH264",

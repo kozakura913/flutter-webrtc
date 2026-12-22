@@ -47,7 +47,7 @@
     "sha256": ""
   },
   "patches": {
-    "01-receiver-encoded-frames.patch": "51466834a63706823b6e5611a9333874be14c36a313f1179449db56a13f8b692",
+    "01-receiver-encoded-frames.patch": "1df091da6be0cf2e6bbd5f6c3795dcf2fad45c48fa33284bba9f23b7c2dce0c6",
     "02-encoded-video-frame.patch": "9f98f5cd4c2fa07591f49b3f51b307b5cad1c3eef6ebdd0d0a96081ee45dd5c9",
     "03-passthrough-video-encoder.patch": "659f415a815ba6771a7037134189ae015f437795bbd7ee9428039a501d116b2d",
     "04-passthrough-audio-encoder.patch": "3fa437f5656f7700e5621c5c867ade45e698b03241ed29ccf3dfa671979634e7",

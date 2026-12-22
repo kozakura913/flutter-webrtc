@@ -9,6 +9,10 @@ the two workflows apply the patches at build time.
   from an `RTCRtpReceiver` without decoding them. With no observer set it
   forwards frames to the receiver's decoder, because WebRTC's
   `SetFrameTransformer` does not accept nullptr.
+  `SetEncodedVideoFrameDecodingEnabled(true)` additionally hands every video
+  frame to the receiver's own decoder after the observer has seen it, so a
+  relay-backed receiver can still render its media track (off by default,
+  costs CPU per frame, and never changes what the observer receives).
 - `patches/02-encoded-video-frame.patch`: adds `RTCVideoFrame::CreateEncoded`
   and keeps encoded frames out of the video adapter. A frame can carry a
   ref-counted `RTCKeyFrameRequestSink` so the encoder can ask the relay for a
@@ -47,7 +51,10 @@ the two workflows apply the patches at build time.
   `tests/av1_scalability_mode_test.cc` checks the AV1 scalability contract:
   the format advertises L1T1, `QueryCodecSupport()` accepts L1T1 and refuses
   L1T2/L1T3, and `CheckScalabilityModeValues()` accepts what the encoder can
-  forward.
+  forward. `tests/relay_preview_test.cc` checks the preview decoding switch:
+  the observer and the decoder callback each see every frame exactly once
+  when it is on and only the observer when it is off, and the audio and
+  detach paths stay untouched.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
 `artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent).

@@ -1,5 +1,5 @@
 diff --git a/include/rtc_rtp_receiver.h b/include/rtc_rtp_receiver.h
-index a72f2b8..d3a0b6e 100644
+index a72f2b8..c2280b4 100644
 --- a/include/rtc_rtp_receiver.h
 +++ b/include/rtc_rtp_receiver.h
 @@ -23,6 +23,39 @@ class RTCRtpReceiverObserver {
@@ -42,7 +42,7 @@ index a72f2b8..d3a0b6e 100644
  class RTCRtpReceiver : public RefCountInterface {
   public:
    virtual scoped_refptr<RTCMediaTrack> track() const = 0;
-@@ -45,6 +78,28 @@ class RTCRtpReceiver : public RefCountInterface {
+@@ -45,6 +78,36 @@ class RTCRtpReceiver : public RefCountInterface {
  
    virtual void SetJitterBufferMinimumDelay(double delay_seconds) = 0;
  
@@ -68,6 +68,14 @@ index a72f2b8..d3a0b6e 100644
 +  // does not expose the PLI path, so implementations are best effort.
 +  virtual void RequestKeyFrame() = 0;
 +
++  // While an encoded video frame observer is set, also forward every video
++  // frame to the receiver's decoder after the observer has seen it. This is
++  // how a receiver fed by an encoded relay can still render its own media
++  // track without building a second decoder. Decoding is off by default and
++  // costs CPU for every frame. It does not change the frames handed to the
++  // observer: the observer callback runs first either way.
++  virtual void SetEncodedVideoFrameDecodingEnabled(bool enabled) = 0;
++
    // virtual Vector<RtpSource> GetSources() const = 0;
  
    // virtual void SetFrameDecryptor(
@@ -90,7 +98,7 @@ index 409d45f..a7ef91d 100644
  
  // template <typename Key, typename T>
 diff --git a/src/rtc_rtp_receiver_impl.cc b/src/rtc_rtp_receiver_impl.cc
-index 0298fb1..ebc6549 100644
+index 0298fb1..522c15d 100644
 --- a/src/rtc_rtp_receiver_impl.cc
 +++ b/src/rtc_rtp_receiver_impl.cc
 @@ -1,5 +1,8 @@
@@ -102,7 +110,7 @@ index 0298fb1..ebc6549 100644
  #include "base/refcountedobject.h"
  #include "rtc_audio_track_impl.h"
  #include "rtc_dtls_transport_impl.h"
-@@ -8,6 +11,113 @@
+@@ -8,6 +11,123 @@
  #include "rtc_video_track_impl.h"
  
  namespace libwebrtc {
@@ -139,6 +147,11 @@ index 0298fb1..ebc6549 100644
 +  return video_observer_ != nullptr || audio_observer_ != nullptr;
 +}
 +
++void EncodedFrameTransformer::SetDecodeVideoFrames(bool enabled) {
++  webrtc::MutexLock lock(&mutex_);
++  decode_video_frames_ = enabled;
++}
++
 +void EncodedFrameTransformer::Transform(
 +    std::unique_ptr<webrtc::TransformableFrameInterface> frame) {
 +  if (!frame) {
@@ -169,6 +182,11 @@ index 0298fb1..ebc6549 100644
 +        ToEncodedVideoCodec(video_frame->header().codec),
 +        video_frame->IsKeyFrame(), metadata.GetWidth(), metadata.GetHeight(),
 +        video_frame->GetTimestamp());
++    if (decode_video_frames_ && video_callback_) {
++      // Preview decoding: the relay has had the frame, so the receiver's own
++      // decoder may see it too. The relay path itself is unchanged.
++      video_callback_->OnTransformedFrame(std::move(frame));
++    }
 +    return;
 +  }
 +
@@ -216,7 +234,7 @@ index 0298fb1..ebc6549 100644
  RTCRtpReceiverImpl::RTCRtpReceiverImpl(
      webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver)
      : rtp_receiver_(rtp_receiver), observer_(nullptr) {}
-@@ -92,4 +202,51 @@ void RTCRtpReceiverImpl::SetJitterBufferMinimumDelay(double delay_seconds) {
+@@ -92,4 +212,64 @@ void RTCRtpReceiverImpl::SetJitterBufferMinimumDelay(double delay_seconds) {
    rtp_receiver_->SetJitterBufferMinimumDelay(delay_seconds);
  }
  
@@ -228,6 +246,8 @@ index 0298fb1..ebc6549 100644
 +    }
 +    encoded_frame_transformer_ =
 +        webrtc::make_ref_counted<EncodedFrameTransformer>();
++    // A preview flag set before any observer was attached takes effect here.
++    encoded_frame_transformer_->SetDecodeVideoFrames(decode_video_frames_);
 +  }
 +  encoded_frame_transformer_->SetVideoObserver(observer);
 +  // WebRTC's SetFrameTransformer cannot uninstall a transformer: passing
@@ -247,6 +267,8 @@ index 0298fb1..ebc6549 100644
 +    }
 +    encoded_frame_transformer_ =
 +        webrtc::make_ref_counted<EncodedFrameTransformer>();
++    // A preview flag set before any observer was attached takes effect here.
++    encoded_frame_transformer_->SetDecodeVideoFrames(decode_video_frames_);
 +  }
 +  encoded_frame_transformer_->SetAudioObserver(observer);
 +  if (encoded_frame_transformer_->HasObserver()) {
@@ -267,12 +289,21 @@ index 0298fb1..ebc6549 100644
 +  }
 +}
 +
++void RTCRtpReceiverImpl::SetEncodedVideoFrameDecodingEnabled(bool enabled) {
++  // Called from the platform thread. Transform() reads the transformer's copy
++  // from the network thread, protected by the transformer's mutex.
++  decode_video_frames_ = enabled;
++  if (encoded_frame_transformer_.get()) {
++    encoded_frame_transformer_->SetDecodeVideoFrames(enabled);
++  }
++}
++
  }  // namespace libwebrtc
 diff --git a/src/rtc_rtp_receiver_impl.h b/src/rtc_rtp_receiver_impl.h
-index f9fbfac..82478be 100644
+index f9fbfac..6e2b3ff 100644
 --- a/src/rtc_rtp_receiver_impl.h
 +++ b/src/rtc_rtp_receiver_impl.h
-@@ -1,11 +1,42 @@
+@@ -1,11 +1,46 @@
  #ifndef LIB_WEBRTC_RTC_RTP_RECEIVER_IMPL_HXX
  #define LIB_WEBRTC_RTC_RTP_RECEIVER_IMPL_HXX
  
@@ -291,6 +322,7 @@ index f9fbfac..82478be 100644
 +  void SetVideoObserver(RTCEncodedVideoFrameObserver* observer);
 +  void SetAudioObserver(RTCEncodedAudioFrameObserver* observer);
 +  bool HasObserver() const;
++  void SetDecodeVideoFrames(bool enabled);
 +
 +  void Transform(
 +      std::unique_ptr<webrtc::TransformableFrameInterface> frame) override;
@@ -310,12 +342,15 @@ index f9fbfac..82478be 100644
 +  // decoder while no observer is installed.
 +  webrtc::scoped_refptr<webrtc::TransformedFrameCallback> video_callback_;
 +  webrtc::scoped_refptr<webrtc::TransformedFrameCallback> audio_callback_;
++  // When true, video frames go to the decoder after the observer has seen
++  // them. Protected by mutex_ like the members above.
++  bool decode_video_frames_ = false;
 +};
 +
  class RTCRtpReceiverImpl : public RTCRtpReceiver,
                             webrtc::RtpReceiverObserverInterface {
   public:
-@@ -23,11 +54,17 @@ class RTCRtpReceiverImpl : public RTCRtpReceiver,
+@@ -23,11 +58,22 @@ class RTCRtpReceiverImpl : public RTCRtpReceiver,
        scoped_refptr<RTCRtpParameters> parameters) override;
    virtual void SetObserver(RTCRtpReceiverObserver* observer) override;
    virtual void SetJitterBufferMinimumDelay(double delay_seconds) override;
@@ -324,12 +359,17 @@ index f9fbfac..82478be 100644
 +  virtual void SetEncodedAudioFrameObserver(
 +      RTCEncodedAudioFrameObserver* observer) override;
 +  virtual void RequestKeyFrame() override;
++  virtual void SetEncodedVideoFrameDecodingEnabled(bool enabled) override;
    webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver();
  
   private:
    webrtc::scoped_refptr<webrtc::RtpReceiverInterface> rtp_receiver_;
    RTCRtpReceiverObserver* observer_;
 +  webrtc::scoped_refptr<EncodedFrameTransformer> encoded_frame_transformer_;
++  // Saved because SetEncodedVideoFrameDecodingEnabled may run before the
++  // transformer exists. Only the platform thread touches this one; the copy
++  // inside the transformer carries the switch across threads.
++  bool decode_video_frames_ = false;
  
    virtual void OnFirstPacketReceived(webrtc::MediaType media_type) override;
  
