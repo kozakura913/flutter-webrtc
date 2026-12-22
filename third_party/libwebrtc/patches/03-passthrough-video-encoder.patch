@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..8ba5205
+index 0000000..289cf38
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,422 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -100,9 +100,8 @@ index 0000000..8ba5205
 +}
 +
 +// AV1 needs a dependency descriptor for the receiver and for SFUs that forward
-+// by frame dependencies. The relay only forwards a single spatial and temporal
-+// layer, so describe exactly that structure (the L1T1 layout WebRTC uses in
-+// ScalableVideoControllerNoLayering).
++// by frame dependencies. The relay forwards a single spatial and temporal
++// layer, so describe exactly that (WebRTC's L1T1 layout).
 +webrtc::FrameDependencyStructure L1T1Structure() {
 +  webrtc::FrameDependencyStructure structure;
 +  structure.num_decode_targets = 1;
@@ -442,10 +441,10 @@ index 0000000..8ba5205
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_video_encoder.h b/src/passthrough_video_encoder.h
 new file mode 100644
-index 0000000..915566e
+index 0000000..ba8181e
 --- /dev/null
 +++ b/src/passthrough_video_encoder.h
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,95 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +
@@ -466,9 +465,8 @@ index 0000000..915566e
 +
 +// A VideoEncoder that forwards RTCVideoFrame::CreateEncoded() frames as an
 +// EncodedImage without touching the H.264 or AV1 bitstream. The first frame
-+// decides the mode: an encoded frame keeps the passthrough path, anything else
-+// switches to the wrapped encoder (for camera and VP8 screen shares). AV1 has
-+// no built-in encoder in this build, so an AV1 stream must always relay.
++// decides the mode: encoded frames relay, anything else switches to the
++// wrapped encoder. This build has no AV1 encoder, so AV1 always relays.
 +class PassthroughVideoEncoder : public webrtc::VideoEncoder {
 + public:
 +  PassthroughVideoEncoder(std::unique_ptr<webrtc::VideoEncoder> fallback,
@@ -516,11 +514,9 @@ index 0000000..915566e
 +  int requested_key_frames_ = 0;
 +};
 +
-+// Wraps another encoder factory. It adds the H.264 and AV1 formats the
++// Wraps another encoder factory: adds the H.264 and AV1 formats the
 +// passthrough encoder accepts when the delegate does not advertise them, and
-+// returns a PassthroughVideoEncoder for those codecs. The build has no AV1
-+// encoder, so AV1 is only usable when the frames come from an encoded relay;
-+// an AV1 stream without encoded frames fails in Encode().
++// returns a PassthroughVideoEncoder for those codecs.
 +class PassthroughVideoEncoderFactory : public webrtc::VideoEncoderFactory {
 + public:
 +  explicit PassthroughVideoEncoderFactory(
@@ -550,7 +546,7 @@ index cf524b6..f268d9d 100644
 +++ b/src/rtc_peerconnection_factory_impl.cc
 @@ -1,5 +1,7 @@
  #include "rtc_peerconnection_factory_impl.h"
-
+ 
 +#include "passthrough_video_encoder.h"
 +
  #include "api/audio_codecs/builtin_audio_decoder_factory.h"
@@ -558,7 +554,7 @@ index cf524b6..f268d9d 100644
  #include "api/audio/create_audio_device_module.h"
 @@ -94,19 +96,31 @@ bool RTCPeerConnectionFactoryImpl::Initialize() {
    }
-
+ 
    if (!rtc_peerconnection_factory_) {
 +    std::unique_ptr<webrtc::VideoEncoderFactory> video_encoder_factory;
 +#if defined(USE_INTEL_MEDIA_SDK)

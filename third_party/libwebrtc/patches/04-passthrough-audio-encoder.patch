@@ -13,10 +13,10 @@ index fcd22df..d23c525 100644
      "src/rtc_media_stream_impl.cc",
 diff --git a/include/rtc_passthrough_audio.h b/include/rtc_passthrough_audio.h
 new file mode 100644
-index 0000000..f527144
+index 0000000..e94f1cc
 --- /dev/null
 +++ b/include/rtc_passthrough_audio.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,115 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
 +
@@ -28,10 +28,9 @@ index 0000000..f527144
 +namespace passthrough_audio {
 +
 +// WebRTC audio streams always hand 10 ms of 48 kHz PCM to the encoder. The
-+// relay uses each 10 ms block as a carrier: the first bytes are a small header
-+// and the rest holds the bytes of an Opus packet coming from the receiving
-+// peer. PassthroughAudioEncoder recognizes the header and emits the packet
-+// unchanged instead of encoding the samples.
++// relay uses each 10 ms block as a carrier: a small header followed by the
++// bytes of an Opus packet from the receiving peer. PassthroughAudioEncoder
++// recognizes the header and emits the packet unchanged.
 +constexpr size_t kCarrierSampleRateHz = 48000;
 +constexpr size_t kCarrierSamplesPer10Ms = kCarrierSampleRateHz / 100;
 +constexpr size_t kCarrierBytesPer10Ms = kCarrierSamplesPer10Ms * 2;
@@ -62,9 +61,8 @@ index 0000000..f527144
 +                              kMaxPayloadSize);
 +}
 +
-+// True when `bytes` starts with the carrier magic and version, even if the
-+// rest of the header is invalid. Callers use it to tell a damaged carrier from
-+// ordinary PCM.
++// True when `bytes` starts with the carrier magic and version, even if the rest
++// is invalid: tells a damaged carrier from ordinary PCM.
 +inline bool IsCarrier(const uint8_t* bytes, size_t size) {
 +  static constexpr uint8_t kMagic[4] = {'W', 'R', 'A', 'P'};
 +  return bytes != nullptr && size >= kHeaderSize &&
@@ -392,10 +390,10 @@ index 0000000..42c70e9
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_audio_encoder.h b/src/passthrough_audio_encoder.h
 new file mode 100644
-index 0000000..7aae32b
+index 0000000..be201f9
 --- /dev/null
 +++ b/src/passthrough_audio_encoder.h
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,105 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_AUDIO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_AUDIO_ENCODER_HXX
 +
@@ -413,12 +411,10 @@ index 0000000..7aae32b
 +
 +namespace libwebrtc {
 +
-+// An AudioEncoder that forwards Opus packets carried inside the PCM it is fed.
-+// The relay writes the packets with libwebrtc::passthrough_audio::WriteCarrier
-+// and this encoder emits them without decoding or re-encoding. Input that is
-+// not a carrier (a microphone, or a muted track) is handed to the wrapped
-+// encoder, so a stream that never carries relayed audio behaves exactly like
-+// the built-in Opus encoder.
++// An AudioEncoder that forwards Opus packets carried inside the PCM it is fed
++// (written with libwebrtc::passthrough_audio::WriteCarrier). Input that is not
++// a carrier (a microphone, or a muted track) goes to the wrapped encoder, so a
++// stream that never relays audio behaves like the built-in Opus encoder.
 +class PassthroughAudioEncoder : public webrtc::AudioEncoder {
 + public:
 +  PassthroughAudioEncoder(std::unique_ptr<webrtc::AudioEncoder> fallback,
