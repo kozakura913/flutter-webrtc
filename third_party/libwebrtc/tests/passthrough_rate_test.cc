@@ -20,6 +20,7 @@
 #include "api/video/video_frame.h"
 #include "api/video/video_frame_buffer.h"
 #include "api/video_codecs/video_encoder.h"
+#include "base/refcountedobject.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_video_frame.h"
 #include "rtc_video_frame_impl.h"
@@ -89,8 +90,11 @@ webrtc::VideoFrame MakeFrameWith(int index,
           std::vector<uint8_t>(2000, static_cast<uint8_t>(index)),
           libwebrtc::RTCEncodedVideoCodec::kH264, 1920, 1080, is_key_frame);
   if (key_frame_requests) {
+    // The sink lives on the wrapper side, so it gets its reference count
+    // from the wrapper's RefCountedObject, not from webrtc's make_ref_counted.
     buffer->SetKeyFrameRequestCallback(
-        webrtc::make_ref_counted<CountingKeyFrameSink>(key_frame_requests));
+        new libwebrtc::RefCountedObject<CountingKeyFrameSink>(
+            key_frame_requests));
   }
   return webrtc::VideoFrame::Builder()
       .set_video_frame_buffer(buffer)
