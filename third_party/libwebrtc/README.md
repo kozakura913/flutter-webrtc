@@ -30,10 +30,14 @@ the two workflows apply the patches at build time.
   AV1 format advertises L1T1 in its `scalability_modes`, because
   `CheckScalabilityModeValues()` validates every `SetParameters()` carrying a
   mode against the negotiated codec and refuses modes that are not advertised.
-  Delta frames are held until a key frame after a key frame request, a large
-  timestamp gap, or a failed `OnEncodedImage` call; when the wait starts, the
-  encoder asks the sender for a key frame through the ref-counted sink that
-  the frame carries (see patch 02's `RTCKeyFrameRequestSink`).
+  Delta frames are held until a key frame only when the input timeline proves
+  a hole: an RTP timestamp jump over twice the previous frame interval, an NTP
+  jump over 500 ms, or a failed `OnEncodedImage` call. A `frame_types` KEY
+  request (viewer PLI/FIR or `setParameters`) is only logged and never arms
+  the wait: the WHIP receiver may ignore such requests, and freezing on every
+  one keeps a self-sustaining stall cascade going. When the wait starts, the
+  encoder asks the sender for a key frame once through the ref-counted sink
+  that the frame carries (see patch 02's `RTCKeyFrameRequestSink`).
 - `patches/04-passthrough-audio-encoder.patch`: adds the Opus passthrough
   encoder and factory wrapper. Relayed Opus packets travel through the local
   audio source as PCM carriers (see `include/rtc_passthrough_audio.h`), so they

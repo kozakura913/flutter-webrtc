@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..289cf38
+index 0000000..19fc5b6
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,455 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -129,6 +129,17 @@ index 0000000..289cf38
 +  return !mode.has_value() || *mode == webrtc::ScalabilityMode::kL1T1;
 +}
 +
++// An RTP timestamp jump bigger than this many times the previous frame
++// interval proves that frames went missing before the encoder: the relay
++// paces input by the OBS RTP timestamps, so a jump here is a hole in the
++// stream, not network jitter or a VSE pause. The OBS encoder keeps a
++// near-constant frame interval, so this simple ratio is enough; adjust the
++// constants against measurements.
++constexpr int64_t kRtpGapRatio = 2;
++// And at least this many ticks, 10 ms at 90 kHz, so a first frame or a
++// timestamp restart cannot arm the wait on a small interval measurement.
++constexpr int32_t kRtpGapMinTicks = 900;
++
 +}  // namespace
 +
 +PassthroughVideoEncoder::PassthroughVideoEncoder(
@@ -164,6 +175,8 @@ index 0000000..289cf38
 +  wait_for_keyframe_ = true;
 +  key_frame_request_sent_ = false;
 +  last_frame_ntp_ms_ = -1;
++  last_frame_rtp_ts_ = -1;
++  last_rtp_gap_ticks_ = 0;
 +  logged_wait_for_keyframe_ = false;
 +  return WEBRTC_VIDEO_CODEC_OK;
 +}
@@ -192,6 +205,9 @@ index 0000000..289cf38
 +    return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
 +  }
 +
++  // Read for the log only. A KEY request here comes from viewer PLI/FIR or
++  // `setParameters`; it does not prove a hole in this pipeline, so it does
++  // not arm the key frame wait (see EncodePassthrough).
 +  if (frame_types) {
 +    for (webrtc::VideoFrameType type : *frame_types) {
 +      if (type == webrtc::VideoFrameType::kVideoFrameKey) {
@@ -218,7 +234,7 @@ index 0000000..289cf38
 +        encoded->codec() != ToRelayCodec(codec_type_)) {
 +      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
 +    }
-+    return EncodePassthrough(frame, *encoded, frame_types);
++    return EncodePassthrough(frame, *encoded);
 +  }
 +
 +  if (!InitFallback()) {
@@ -229,19 +245,8 @@ index 0000000..289cf38
 +
 +int32_t PassthroughVideoEncoder::EncodePassthrough(
 +    const webrtc::VideoFrame& frame,
-+    const EncodedVideoFrameBuffer& encoded,
-+    const std::vector<webrtc::VideoFrameType>* frame_types) {
++    const EncodedVideoFrameBuffer& encoded) {
 +  const bool is_key_frame = encoded.is_key_frame();
-+
-+  bool key_frame_requested = false;
-+  if (frame_types) {
-+    for (webrtc::VideoFrameType type : *frame_types) {
-+      if (type == webrtc::VideoFrameType::kVideoFrameKey) {
-+        key_frame_requested = true;
-+        break;
-+      }
-+    }
-+  }
 +
 +  const int64_t ntp_time_ms = frame.ntp_time_ms();
 +  const bool ntp_gap = ntp_time_ms > 0 && last_frame_ntp_ms_ > 0 &&
@@ -250,14 +255,42 @@ index 0000000..289cf38
 +    last_frame_ntp_ms_ = ntp_time_ms;
 +  }
 +
++  // Viewer PLI/FIR and `setParameters` reach this encoder as a KEY request
++  // in `frame_types`. That asks for a key frame; it is not evidence that a
++  // frame went missing before this encoder, so it must not stop deltas: the
++  // WHIP receiver may ignore the request and every request would freeze the
++  // stream until the next natural key frame. Only a hole proven by the
++  // input timeline below arms the wait.
++  bool rtp_gap = false;
++  const uint32_t rtp_ts = frame.rtp_timestamp();
++  if (last_frame_rtp_ts_ >= 0) {
++    // Wrap-safe difference of RTP timestamps. A non-positive delta (equal or
++    // out-of-order input) neither proves nor disproves a hole; patch 02 makes
++    // the relay feed strictly increasing timestamps, so it does not occur.
++    // The first interval only sets the baseline: with nothing measured yet
++    // (last_rtp_gap_ticks_ == 0) there is no ratio to compare against.
++    const int32_t rtp_ticks =
++        static_cast<int32_t>(rtp_ts - static_cast<uint32_t>(last_frame_rtp_ts_));
++    if (last_rtp_gap_ticks_ > 0 && rtp_ticks > kRtpGapMinTicks &&
++        static_cast<int64_t>(rtp_ticks) > kRtpGapRatio * last_rtp_gap_ticks_) {
++      rtp_gap = true;
++    }
++    if (rtp_ticks > 0) {
++      last_rtp_gap_ticks_ = rtp_ticks;
++      last_frame_rtp_ts_ = rtp_ts;
++    }
++  } else {
++    last_frame_rtp_ts_ = rtp_ts;
++  }
++
 +  if (is_key_frame) {
 +    wait_for_keyframe_ = false;
 +    key_frame_request_sent_ = false;
 +  } else {
-+    if (!wait_for_keyframe_ && (key_frame_requested || ntp_gap)) {
-+      // A key frame request or a jump in the sender's timeline means a frame
-+      // was dropped or the stream paused before this encoder. Forwarding the
-+      // next delta would reference a frame that was never sent.
++    if (!wait_for_keyframe_ && (ntp_gap || rtp_gap)) {
++      // A jump in the sender's timeline means a frame was dropped or the
++      // stream paused before this encoder. Forwarding the next delta would
++      // reference a frame that was never sent.
 +      wait_for_keyframe_ = true;
 +    }
 +    if (wait_for_keyframe_ && !key_frame_request_sent_) {
@@ -441,10 +474,10 @@ index 0000000..289cf38
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_video_encoder.h b/src/passthrough_video_encoder.h
 new file mode 100644
-index 0000000..ba8181e
+index 0000000..a4bd9f3
 --- /dev/null
 +++ b/src/passthrough_video_encoder.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,100 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +
@@ -485,10 +518,8 @@ index 0000000..ba8181e
 +  EncoderInfo GetEncoderInfo() const override;
 +
 + private:
-+  int32_t EncodePassthrough(
-+      const webrtc::VideoFrame& frame,
-+      const class EncodedVideoFrameBuffer& encoded,
-+      const std::vector<webrtc::VideoFrameType>* frame_types);
++  int32_t EncodePassthrough(const webrtc::VideoFrame& frame,
++                            const class EncodedVideoFrameBuffer& encoded);
 +  bool InitFallback();
 +
 +  std::unique_ptr<webrtc::VideoEncoder> fallback_;
@@ -502,13 +533,20 @@ index 0000000..ba8181e
 +  bool passthrough_ = false;
 +  bool fallback_initialized_ = false;
 +
-+  // Set when a frame may have been lost before the encoder (VSE pause/drop,
-+  // key frame request, or a failed OnEncodedImage). Delta frames are dropped
-+  // until the sender produces a key frame, so the receiver never sees a
-+  // broken reference chain.
++  // Set when a frame was demonstrably lost before the encoder (a jump in the
++  // input NTP or RTP timeline, or a failed OnEncodedImage). Delta frames are
++  // dropped until the sender produces a key frame, so the receiver never sees
++  // a broken reference chain. A `frame_types` KEY request is not a trigger:
++  // it only says a viewer asked for one, which is not evidence of a hole in
++  // this pipeline.
 +  bool wait_for_keyframe_ = true;
 +  bool key_frame_request_sent_ = false;
 +  int64_t last_frame_ntp_ms_ = -1;
++  // RTP timestamp of the previous input frame and the previous frame-to-frame
++  // timestamp delta (0 until the first interval is measured), used to prove
++  // an upstream hole (see kRtpGap* constants).
++  int64_t last_frame_rtp_ts_ = -1;
++  int32_t last_rtp_gap_ticks_ = 0;
 +  bool logged_wait_for_keyframe_ = false;
 +
 +  int requested_key_frames_ = 0;
