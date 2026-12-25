@@ -1,6 +1,6 @@
 {
   "release_tag": "m150.7871.09-p5",
-  "artifact_tag": "m150.7871.09-p14",
+  "artifact_tag": "m150.7871.09-p15",
   "base_version": "m150.7871.09",
   "repositories": {
     "webrtc": {
