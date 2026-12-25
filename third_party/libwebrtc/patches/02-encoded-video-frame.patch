@@ -243,10 +243,10 @@ index a692ec1..e33a0c4 100644
 +
  }  // namespace libwebrtc
 diff --git a/src/rtc_video_frame_impl.h b/src/rtc_video_frame_impl.h
-index cf40b73..b673b93 100644
+index cf40b73..cc58461 100644
 --- a/src/rtc_video_frame_impl.h
 +++ b/src/rtc_video_frame_impl.h
-@@ -4,11 +4,68 @@
+@@ -4,11 +4,74 @@
  #include "api/video/i420_buffer.h"
  #include "api/video/video_frame_buffer.h"
  #include "api/video/video_rotation.h"
@@ -293,6 +293,11 @@ index cf40b73..b673b93 100644
 +  RTCEncodedVideoCodec codec() const { return codec_; }
 +  bool is_key_frame() const { return is_key_frame_; }
 +
++  uint64_t source_sequence() const { return source_sequence_; }
++  void set_source_sequence(uint64_t source_sequence) {
++    source_sequence_ = source_sequence;
++  }
++
 +  void SetKeyFrameRequestCallback(
 +      scoped_refptr<RTCKeyFrameRequestSink> sink) {
 +    key_frame_sink_ = std::move(sink);
@@ -309,13 +314,14 @@ index cf40b73..b673b93 100644
 +  int width_;
 +  int height_;
 +  bool is_key_frame_;
++  uint64_t source_sequence_ = 0;
 +  scoped_refptr<RTCKeyFrameRequestSink> key_frame_sink_;
 +};
 +
  class VideoFrameBufferImpl : public RTCVideoFrame {
   public:
    VideoFrameBufferImpl(
-@@ -39,8 +96,25 @@ class VideoFrameBufferImpl : public RTCVideoFrame {
+@@ -39,8 +102,25 @@ class VideoFrameBufferImpl : public RTCVideoFrame {
    int ConvertToARGB(Type type, uint8_t* dst_argb, int dst_stride_argb,
                      int dest_width, int dest_height) override;
  
@@ -341,7 +347,7 @@ index cf40b73..b673b93 100644
    // System monotonic clock, same timebase as webrtc::TimeMicros().
    int64_t timestamp_us() const { return timestamp_us_; }
    void set_timestamp_us(int64_t timestamp_us) { timestamp_us_ = timestamp_us; }
-@@ -53,6 +127,8 @@ class VideoFrameBufferImpl : public RTCVideoFrame {
+@@ -53,6 +133,8 @@ class VideoFrameBufferImpl : public RTCVideoFrame {
  
   private:
    webrtc::scoped_refptr<webrtc::VideoFrameBuffer> buffer_;
@@ -351,7 +357,7 @@ index cf40b73..b673b93 100644
    webrtc::VideoRotation rotation_ = webrtc::kVideoRotation_0;
  };
 diff --git a/src/rtc_video_source_impl.cc b/src/rtc_video_source_impl.cc
-index a44ef0a..4b0ead2 100644
+index a44ef0a..5f8a3a8 100644
 --- a/src/rtc_video_source_impl.cc
 +++ b/src/rtc_video_source_impl.cc
 @@ -5,6 +5,7 @@
@@ -362,7 +368,7 @@ index a44ef0a..4b0ead2 100644
  
  namespace libwebrtc {
  
-@@ -43,12 +44,52 @@ void RTCVideoSourceImpl::OnCapturedFrame(scoped_refptr<RTCVideoFrame> frame) {
+@@ -43,12 +44,109 @@ void RTCVideoSourceImpl::OnCapturedFrame(scoped_refptr<RTCVideoFrame> frame) {
      timestamp_us = webrtc::TimeMicros();
    }
  
@@ -376,37 +382,94 @@ index a44ef0a..4b0ead2 100644
 +  // when ntp_time_ms is unset, which drops frames that arrive within the same
 +  // millisecond. Encoded relay frames carry the sender's 90 kHz RTP timestamp,
 +  // so derive a strictly increasing NTP timestamp from it instead.
++  auto* encoded_buffer =
++      dynamic_cast<EncodedVideoFrameBuffer*>(impl->buffer().get());
 +  const bool has_rtp_timestamp = impl->has_rtp_timestamp();
 +  const uint32_t rtp_timestamp = impl->rtp_timestamp();
 +  int64_t ntp_time_ms = 0;
 +  if (has_rtp_timestamp) {
-+    std::lock_guard<std::mutex> lock(ntp_mutex_);
-+    if (!has_ntp_anchor_) {
-+      base_ntp_ms_ =
-+          webrtc::Clock::GetRealTimeClock()->CurrentNtpInMilliseconds();
-+      last_rtp_timestamp_ = rtp_timestamp;
-+      total_rtp_ticks_ = 0;
-+      last_ntp_ms_ = base_ntp_ms_;
-+      has_ntp_anchor_ = true;
-+    } else {
-+      uint32_t delta_ticks = rtp_timestamp - last_rtp_timestamp_;
-+      if (delta_ticks > 0x80000000u) {
-+        // Backward or out-of-order timestamp: do not advance the timeline.
-+        delta_ticks = 0;
-+      } else if (delta_ticks > 90000u) {
-+        // Cap a very large gap at one second instead of jumping the clock.
-+        delta_ticks = 90000u;
++    bool log_backward = false;
++    bool log_large_gap = false;
++    bool log_clamp_1ms = false;
++    uint32_t prev_rtp_ts = 0;
++    uint32_t raw_delta_ticks = 0;
++    uint64_t backward_count = 0;
++    uint64_t large_gap_count = 0;
++    uint64_t clamp_count = 0;
++    uint64_t seq = 0;
++    {
++      std::lock_guard<std::mutex> lock(ntp_mutex_);
++      if (encoded_buffer) {
++        seq = ++next_encoded_sequence_;
++        encoded_buffer->set_source_sequence(seq);
 +      }
-+      total_rtp_ticks_ += delta_ticks;
-+      last_rtp_timestamp_ = rtp_timestamp;
-+      ntp_time_ms = base_ntp_ms_ +
-+                    static_cast<int64_t>((total_rtp_ticks_ + 45u) / 90u);
-+      if (ntp_time_ms <= last_ntp_ms_) {
-+        ntp_time_ms = last_ntp_ms_ + 1;
++      if (!has_ntp_anchor_) {
++        base_ntp_ms_ =
++            webrtc::Clock::GetRealTimeClock()->CurrentNtpInMilliseconds();
++        last_rtp_timestamp_ = rtp_timestamp;
++        total_rtp_ticks_ = 0;
++        last_ntp_ms_ = base_ntp_ms_;
++        has_ntp_anchor_ = true;
++      } else {
++        prev_rtp_ts = last_rtp_timestamp_;
++        raw_delta_ticks = rtp_timestamp - last_rtp_timestamp_;
++        uint32_t delta_ticks = raw_delta_ticks;
++        if (delta_ticks > 0x80000000u) {
++          // Backward or out-of-order timestamp: do not advance the timeline.
++          delta_ticks = 0;
++          ++ts_backward_count_;
++          if (ts_backward_count_ <= 5 || (ts_backward_count_ % 100 == 0)) {
++            log_backward = true;
++            backward_count = ts_backward_count_;
++          }
++        } else if (delta_ticks > 90000u) {
++          // Cap a very large gap at one second instead of jumping the clock.
++          delta_ticks = 90000u;
++          ++ts_large_gap_count_;
++          if (ts_large_gap_count_ <= 5 || (ts_large_gap_count_ % 100 == 0)) {
++            log_large_gap = true;
++            large_gap_count = ts_large_gap_count_;
++          }
++        }
++        total_rtp_ticks_ += delta_ticks;
++        last_rtp_timestamp_ = rtp_timestamp;
++        ntp_time_ms = base_ntp_ms_ +
++                      static_cast<int64_t>((total_rtp_ticks_ + 45u) / 90u);
++        if (ntp_time_ms <= last_ntp_ms_) {
++          ntp_time_ms = last_ntp_ms_ + 1;
++          ++ts_clamp_1ms_count_;
++          if (ts_clamp_1ms_count_ <= 5 || (ts_clamp_1ms_count_ % 100 == 0)) {
++            log_clamp_1ms = true;
++            clamp_count = ts_clamp_1ms_count_;
++          }
++        }
++        last_ntp_ms_ = ntp_time_ms;
 +      }
-+      last_ntp_ms_ = ntp_time_ms;
++      ntp_time_ms = last_ntp_ms_;
 +    }
-+    ntp_time_ms = last_ntp_ms_;
++    if (log_backward) {
++      RTC_LOG(LS_INFO) << "RTCVideoSourceImpl backward RTP timestamp #"
++                       << backward_count << " (prev=" << prev_rtp_ts
++                       << " cur=" << rtp_timestamp
++                       << " raw_delta=" << raw_delta_ticks << " seq=" << seq
++                       << ")";
++    } else if (log_large_gap) {
++      RTC_LOG(LS_INFO) << "RTCVideoSourceImpl large RTP timestamp gap #"
++                       << large_gap_count << " clamped to 90000 ticks (prev="
++                       << prev_rtp_ts << " cur=" << rtp_timestamp
++                       << " raw_delta=" << raw_delta_ticks << " seq=" << seq
++                       << ")";
++    }
++    if (log_clamp_1ms) {
++      RTC_LOG(LS_INFO) << "RTCVideoSourceImpl NTP timestamp clamped +1ms #"
++                       << clamp_count << " (prev=" << prev_rtp_ts
++                       << " cur=" << rtp_timestamp
++                       << " raw_delta=" << raw_delta_ticks
++                       << " ntp_ms=" << ntp_time_ms << " seq=" << seq << ")";
++    }
++  } else if (encoded_buffer) {
++    std::lock_guard<std::mutex> lock(ntp_mutex_);
++    encoded_buffer->set_source_sequence(++next_encoded_sequence_);
 +  }
 +
 +  webrtc::VideoFrame::Builder builder =
@@ -422,7 +485,7 @@ index a44ef0a..4b0ead2 100644
  
  void RTCVideoSourceImpl::AddProcessor(RTCVideoProcessor* processor) {
 diff --git a/src/rtc_video_source_impl.h b/src/rtc_video_source_impl.h
-index 9b684d7..a878125 100644
+index 9b684d7..c32bb4d 100644
 --- a/src/rtc_video_source_impl.h
 +++ b/src/rtc_video_source_impl.h
 @@ -1,7 +1,9 @@
@@ -435,7 +498,7 @@ index 9b684d7..a878125 100644
  
  #include "api/media_stream_interface.h"
  #include "media/base/video_broadcaster.h"
-@@ -54,6 +56,18 @@ class RTCVideoSourceImpl : public RTCVideoSource {
+@@ -54,6 +56,22 @@ class RTCVideoSourceImpl : public RTCVideoSource {
    // Runs the processors.
    webrtc::internal::VideoCapturer* processing_capturer_ = nullptr;
    SourceType type_ = SourceType::kPlatformDevice;
@@ -451,6 +514,10 @@ index 9b684d7..a878125 100644
 +  uint32_t last_rtp_timestamp_ = 0;
 +  uint64_t total_rtp_ticks_ = 0;
 +  int64_t last_ntp_ms_ = 0;
++  uint64_t next_encoded_sequence_ = 0;
++  uint64_t ts_backward_count_ = 0;
++  uint64_t ts_large_gap_count_ = 0;
++  uint64_t ts_clamp_1ms_count_ = 0;
  };
  }  // namespace libwebrtc
  

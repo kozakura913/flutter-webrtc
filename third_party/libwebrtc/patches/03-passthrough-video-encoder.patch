@@ -13,10 +13,10 @@ index 33a8a63..fcd22df 100644
      "src/rtc_mediaconstraints_impl.cc",
 diff --git a/src/passthrough_video_encoder.cc b/src/passthrough_video_encoder.cc
 new file mode 100644
-index 0000000..19fc5b6
+index 0000000..6d81546
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,455 @@
+@@ -0,0 +1,542 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -129,16 +129,8 @@ index 0000000..19fc5b6
 +  return !mode.has_value() || *mode == webrtc::ScalabilityMode::kL1T1;
 +}
 +
-+// An RTP timestamp jump bigger than this many times the previous frame
-+// interval proves that frames went missing before the encoder: the relay
-+// paces input by the OBS RTP timestamps, so a jump here is a hole in the
-+// stream, not network jitter or a VSE pause. The OBS encoder keeps a
-+// near-constant frame interval, so this simple ratio is enough; adjust the
-+// constants against measurements.
-+constexpr int64_t kRtpGapRatio = 2;
-+// And at least this many ticks, 10 ms at 90 kHz, so a first frame or a
-+// timestamp restart cannot arm the wait on a small interval measurement.
-+constexpr int32_t kRtpGapMinTicks = 900;
++constexpr uint64_t kSummaryIntervalFrames = 300;
++constexpr int64_t kSummaryIntervalNtpMs = 5000;
 +
 +}  // namespace
 +
@@ -175,9 +167,23 @@ index 0000000..19fc5b6
 +  wait_for_keyframe_ = true;
 +  key_frame_request_sent_ = false;
 +  last_frame_ntp_ms_ = -1;
-+  last_frame_rtp_ts_ = -1;
-+  last_rtp_gap_ticks_ = 0;
++  last_source_sequence_ = 0;
 +  logged_wait_for_keyframe_ = false;
++  wait_reason_ = "init";
++  dropped_while_waiting_ = 0;
++  has_last_rtp_ts_ = false;
++  last_rtp_ts_ = 0;
++  max_rtp_delta_ticks_ = 0;
++  stats_in_ = 0;
++  stats_encoded_ = 0;
++  stats_key_ = 0;
++  stats_drop_wait_ = 0;
++  stats_send_err_ = 0;
++  stats_seq_gaps_ = 0;
++  stats_ntp_gaps_ = 0;
++  stats_kf_req_ = 0;
++  last_summary_in_ = 0;
++  last_summary_ntp_ms_ = -1;
 +  return WEBRTC_VIDEO_CODEC_OK;
 +}
 +
@@ -246,11 +252,23 @@ index 0000000..19fc5b6
 +int32_t PassthroughVideoEncoder::EncodePassthrough(
 +    const webrtc::VideoFrame& frame,
 +    const EncodedVideoFrameBuffer& encoded) {
++  ++stats_in_;
 +  const bool is_key_frame = encoded.is_key_frame();
++  const uint32_t rtp_ts = frame.rtp_timestamp();
++
++  if (has_last_rtp_ts_) {
++    const uint32_t delta = rtp_ts - last_rtp_ts_;
++    if (delta <= 0x80000000u && delta > max_rtp_delta_ticks_) {
++      max_rtp_delta_ticks_ = delta;
++    }
++  }
++  last_rtp_ts_ = rtp_ts;
++  has_last_rtp_ts_ = true;
 +
 +  const int64_t ntp_time_ms = frame.ntp_time_ms();
++  int64_t ntp_delta_ms = 0;
 +  const bool ntp_gap = ntp_time_ms > 0 && last_frame_ntp_ms_ > 0 &&
-+                       ntp_time_ms - last_frame_ntp_ms_ > 500;
++                       (ntp_delta_ms = ntp_time_ms - last_frame_ntp_ms_) > 500;
 +  if (ntp_time_ms > 0) {
 +    last_frame_ntp_ms_ = ntp_time_ms;
 +  }
@@ -259,53 +277,76 @@ index 0000000..19fc5b6
 +  // in `frame_types`. That asks for a key frame; it is not evidence that a
 +  // frame went missing before this encoder, so it must not stop deltas: the
 +  // WHIP receiver may ignore the request and every request would freeze the
-+  // stream until the next natural key frame. Only a hole proven by the
-+  // input timeline below arms the wait.
-+  bool rtp_gap = false;
-+  const uint32_t rtp_ts = frame.rtp_timestamp();
-+  if (last_frame_rtp_ts_ >= 0) {
-+    // Wrap-safe difference of RTP timestamps. A non-positive delta (equal or
-+    // out-of-order input) neither proves nor disproves a hole; patch 02 makes
-+    // the relay feed strictly increasing timestamps, so it does not occur.
-+    // The first interval only sets the baseline: with nothing measured yet
-+    // (last_rtp_gap_ticks_ == 0) there is no ratio to compare against.
-+    const int32_t rtp_ticks =
-+        static_cast<int32_t>(rtp_ts - static_cast<uint32_t>(last_frame_rtp_ts_));
-+    if (last_rtp_gap_ticks_ > 0 && rtp_ticks > kRtpGapMinTicks &&
-+        static_cast<int64_t>(rtp_ticks) > kRtpGapRatio * last_rtp_gap_ticks_) {
-+      rtp_gap = true;
++  // stream until the next natural key frame. Only a hole proven by an
++  // upstream source_sequence gap, a >500 ms NTP jump, or a send error arms
++  // the wait.
++  const uint64_t seq = encoded.source_sequence();
++  bool seq_gap = false;
++  uint64_t expected_seq = 0;
++  uint64_t missed_frames = 0;
++  if (seq > 0) {
++    if (last_source_sequence_ > 0 && seq != last_source_sequence_ + 1) {
++      seq_gap = true;
++      expected_seq = last_source_sequence_ + 1;
++      missed_frames =
++          seq > last_source_sequence_ ? (seq - last_source_sequence_ - 1) : 0;
 +    }
-+    if (rtp_ticks > 0) {
-+      last_rtp_gap_ticks_ = rtp_ticks;
-+      last_frame_rtp_ts_ = rtp_ts;
-+    }
-+  } else {
-+    last_frame_rtp_ts_ = rtp_ts;
++    last_source_sequence_ = seq;
 +  }
 +
 +  if (is_key_frame) {
++    if (wait_for_keyframe_) {
++      RTC_LOG(LS_INFO) << CodecName(codec_type_)
++                       << " key frame received (size=" << encoded.data().size()
++                       << " rtp_ts=" << rtp_ts << " seq=" << seq
++                       << "); resumed after dropping " << dropped_while_waiting_
++                       << " deltas (reason=" << wait_reason_ << ")";
++    }
 +    wait_for_keyframe_ = false;
 +    key_frame_request_sent_ = false;
++    logged_wait_for_keyframe_ = false;
++    dropped_while_waiting_ = 0;
++    wait_reason_ = "none";
 +  } else {
-+    if (!wait_for_keyframe_ && (ntp_gap || rtp_gap)) {
-+      // A jump in the sender's timeline means a frame was dropped or the
-+      // stream paused before this encoder. Forwarding the next delta would
-+      // reference a frame that was never sent.
++    if (!wait_for_keyframe_ && (seq_gap || ntp_gap)) {
++      // A gap in the upstream sequence or a long NTP pause means a frame was
++      // dropped before this encoder. Forwarding the next delta would reference
++      // a frame that was never sent.
 +      wait_for_keyframe_ = true;
++      logged_wait_for_keyframe_ = true;
++      if (seq_gap) {
++        ++stats_seq_gaps_;
++        wait_reason_ = "seq_gap";
++        RTC_LOG(LS_INFO) << CodecName(codec_type_)
++                         << " waiting for key frame (reason=seq_gap expected="
++                         << expected_seq << " got=" << seq
++                         << " missed=" << missed_frames << ")";
++      } else {
++        ++stats_ntp_gaps_;
++        wait_reason_ = "ntp_gap";
++        RTC_LOG(LS_INFO) << CodecName(codec_type_)
++                         << " waiting for key frame (reason=ntp_gap delta_ms="
++                         << ntp_delta_ms << ")";
++      }
 +    }
 +    if (wait_for_keyframe_ && !key_frame_request_sent_) {
 +      // Ask the sender for a key frame once per wait episode, including the
 +      // initial wait after InitEncode.
 +      key_frame_request_sent_ = true;
++      ++stats_kf_req_;
 +      encoded.RequestKeyFrame();
 +    }
 +  }
 +  if (wait_for_keyframe_ && !is_key_frame) {
++    ++dropped_while_waiting_;
++    ++stats_drop_wait_;
 +    if (!logged_wait_for_keyframe_) {
 +      logged_wait_for_keyframe_ = true;
 +      RTC_LOG(LS_INFO) << CodecName(codec_type_)
-+                       << " waiting for a key frame before forwarding";
++                       << " waiting for key frame (reason=" << wait_reason_
++                       << ")";
 +    }
++    MaybeLogSummary(ntp_time_ms);
 +    return WEBRTC_VIDEO_CODEC_OK;
 +  }
 +  logged_wait_for_keyframe_ = false;
@@ -359,18 +400,64 @@ index 0000000..19fc5b6
 +  const webrtc::EncodedImageCallback::Result result =
 +      callback_->OnEncodedImage(image, &codec_info);
 +  if (result.error != webrtc::EncodedImageCallback::Result::OK) {
++    ++stats_send_err_;
++    RTC_LOG(LS_WARNING) << CodecName(codec_type_)
++                        << " OnEncodedImage failed (error="
++                        << static_cast<int>(result.error)
++                        << " is_key_frame=" << (is_key_frame ? 1 : 0)
++                        << " size=" << data.size() << " rtp_ts=" << rtp_ts
++                        << " seq=" << seq << ")";
 +    // The frame was not sent. Hold deltas until a key frame can restart the
 +    // stream without broken references, and ask the sender for one once.
 +    if (!wait_for_keyframe_) {
 +      wait_for_keyframe_ = true;
++      wait_reason_ = "send_error";
++      logged_wait_for_keyframe_ = true;
++      RTC_LOG(LS_INFO) << CodecName(codec_type_)
++                       << " waiting for key frame (reason=send_error err="
++                       << static_cast<int>(result.error) << ")";
 +    }
 +    if (!key_frame_request_sent_) {
 +      key_frame_request_sent_ = true;
++      ++stats_kf_req_;
 +      encoded.RequestKeyFrame();
 +    }
++    MaybeLogSummary(ntp_time_ms);
 +    return WEBRTC_VIDEO_CODEC_ERROR;
 +  }
++  ++stats_encoded_;
++  if (is_key_frame) {
++    ++stats_key_;
++  }
++  MaybeLogSummary(ntp_time_ms);
 +  return WEBRTC_VIDEO_CODEC_OK;
++}
++
++void PassthroughVideoEncoder::MaybeLogSummary(int64_t ntp_time_ms) {
++  if (last_summary_ntp_ms_ < 0 && ntp_time_ms > 0) {
++    last_summary_ntp_ms_ = ntp_time_ms;
++  }
++  const bool frame_trigger =
++      (stats_in_ - last_summary_in_) >= kSummaryIntervalFrames;
++  const bool time_trigger =
++      ntp_time_ms > 0 && last_summary_ntp_ms_ > 0 &&
++      (ntp_time_ms - last_summary_ntp_ms_) >= kSummaryIntervalNtpMs;
++  if (!frame_trigger && !time_trigger) {
++    return;
++  }
++  last_summary_in_ = stats_in_;
++  if (ntp_time_ms > 0) {
++    last_summary_ntp_ms_ = ntp_time_ms;
++  }
++  RTC_LOG(LS_INFO) << CodecName(codec_type_) << " summary: in=" << stats_in_
++                   << " encoded=" << stats_encoded_ << " key=" << stats_key_
++                   << " drop_wait=" << stats_drop_wait_
++                   << " send_err=" << stats_send_err_
++                   << " seq_gaps=" << stats_seq_gaps_
++                   << " ntp_gaps=" << stats_ntp_gaps_
++                   << " kf_req=" << stats_kf_req_
++                   << " max_rtp_delta=" << max_rtp_delta_ticks_;
++  max_rtp_delta_ticks_ = 0;
 +}
 +
 +void PassthroughVideoEncoder::SetRates(
@@ -474,10 +561,10 @@ index 0000000..19fc5b6
 +}  // namespace libwebrtc
 diff --git a/src/passthrough_video_encoder.h b/src/passthrough_video_encoder.h
 new file mode 100644
-index 0000000..a4bd9f3
+index 0000000..5a8891c
 --- /dev/null
 +++ b/src/passthrough_video_encoder.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,115 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_VIDEO_ENCODER_HXX
 +
@@ -520,6 +607,7 @@ index 0000000..a4bd9f3
 + private:
 +  int32_t EncodePassthrough(const webrtc::VideoFrame& frame,
 +                            const class EncodedVideoFrameBuffer& encoded);
++  void MaybeLogSummary(int64_t ntp_time_ms);
 +  bool InitFallback();
 +
 +  std::unique_ptr<webrtc::VideoEncoder> fallback_;
@@ -533,8 +621,9 @@ index 0000000..a4bd9f3
 +  bool passthrough_ = false;
 +  bool fallback_initialized_ = false;
 +
-+  // Set when a frame was demonstrably lost before the encoder (a jump in the
-+  // input NTP or RTP timeline, or a failed OnEncodedImage). Delta frames are
++  // Set when a frame was demonstrably lost before the encoder (a gap in the
++  // upstream source_sequence assigned by RTCVideoSourceImpl, a >500 ms jump in
++  // the input NTP timeline, or a failed OnEncodedImage). Delta frames are
 +  // dropped until the sender produces a key frame, so the receiver never sees
 +  // a broken reference chain. A `frame_types` KEY request is not a trigger:
 +  // it only says a viewer asked for one, which is not evidence of a hole in
@@ -542,12 +631,25 @@ index 0000000..a4bd9f3
 +  bool wait_for_keyframe_ = true;
 +  bool key_frame_request_sent_ = false;
 +  int64_t last_frame_ntp_ms_ = -1;
-+  // RTP timestamp of the previous input frame and the previous frame-to-frame
-+  // timestamp delta (0 until the first interval is measured), used to prove
-+  // an upstream hole (see kRtpGap* constants).
-+  int64_t last_frame_rtp_ts_ = -1;
-+  int32_t last_rtp_gap_ticks_ = 0;
++  uint64_t last_source_sequence_ = 0;
 +  bool logged_wait_for_keyframe_ = false;
++  const char* wait_reason_ = "init";
++  uint64_t dropped_while_waiting_ = 0;
++
++  // Diagnostic counters for periodic summary logging.
++  bool has_last_rtp_ts_ = false;
++  uint32_t last_rtp_ts_ = 0;
++  uint32_t max_rtp_delta_ticks_ = 0;
++  uint64_t stats_in_ = 0;
++  uint64_t stats_encoded_ = 0;
++  uint64_t stats_key_ = 0;
++  uint64_t stats_drop_wait_ = 0;
++  uint64_t stats_send_err_ = 0;
++  uint64_t stats_seq_gaps_ = 0;
++  uint64_t stats_ntp_gaps_ = 0;
++  uint64_t stats_kf_req_ = 0;
++  uint64_t last_summary_in_ = 0;
++  int64_t last_summary_ntp_ms_ = -1;
 +
 +  int requested_key_frames_ = 0;
 +};

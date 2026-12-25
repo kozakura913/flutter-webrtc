@@ -4,12 +4,15 @@
 #include "task_runner.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -86,299 +89,41 @@ struct RelayStats {
   std::string codec;
 };
 
-// Reads bits from the MSB of the first byte, as AV1 does.
-class BitReader {
- public:
-  BitReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
-
-  bool ReadBits(int bits, uint32_t* out) {
-    uint32_t value = 0;
-    for (int i = 0; i < bits; ++i) {
-      if (bit_ >= size_ * 8) {
-        return false;
-      }
-      const uint8_t byte = data_[bit_ >> 3];
-      value = (value << 1) | ((byte >> (7 - (bit_ & 7))) & 1);
-      ++bit_;
-    }
-    *out = value;
-    return true;
-  }
-
-  bool ReadBit(bool* out) {
-    uint32_t value = 0;
-    if (!ReadBits(1, &value)) {
-      return false;
-    }
-    *out = value != 0;
-    return true;
-  }
-
-  bool ReadUvlc(uint32_t* out) {
-    int leading_zeros = 0;
-    bool bit = false;
-    while (true) {
-      if (!ReadBit(&bit)) {
-        return false;
-      }
-      if (bit) {
-        break;
-      }
-      if (++leading_zeros >= 32) {
-        // The specification treats 32 leading zeros as the maximum value.
-        *out = 0xFFFFFFFFu;
-        return true;
-      }
-    }
-    uint32_t rest = 0;
-    if (leading_zeros > 0 && !ReadBits(leading_zeros, &rest)) {
-      return false;
-    }
-    *out = ((1u << leading_zeros) - 1) + rest;
-    return true;
-  }
-
- private:
-  const uint8_t* data_;
-  size_t size_;
-  size_t bit_ = 0;
+struct RelayDebugConfig {
+  bool enabled = false;
+  bool verbose = false;
 };
 
-bool ReadLeb128(const uint8_t* data,
-                size_t size,
-                size_t* offset,
-                size_t* value) {
-  uint64_t result = 0;
-  int shift = 0;
-  while (true) {
-    if (*offset >= size || shift > 56) {
-      return false;
-    }
-    const uint8_t byte = data[(*offset)++];
-    result |= static_cast<uint64_t>(byte & 0x7F) << shift;
-    if ((byte & 0x80) == 0) {
-      break;
-    }
-    shift += 7;
+std::string Trim(std::string value) {
+  auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
+  while (!value.empty() && is_space(static_cast<unsigned char>(value.front()))) {
+    value.erase(value.begin());
   }
-  *value = static_cast<size_t>(result);
-  return true;
+  while (!value.empty() && is_space(static_cast<unsigned char>(value.back()))) {
+    value.pop_back();
+  }
+  return value;
 }
 
-// Splits the OBU stream into OBU payloads. `data` is the output of WebRTC's AV1
-// depacketizer, so every OBU carries an obu_size field.
-bool ReadAv1Obu(const uint8_t* data,
-                size_t size,
-                size_t* offset,
-                int* obu_type,
-                const uint8_t** payload,
-                size_t* payload_size) {
-  if (*offset >= size) {
-    return false;
+RelayDebugConfig ReadRelayDebugConfig() {
+  RelayDebugConfig config;
+  const char* raw = std::getenv("FLUTTER_WEBRTC_RELAY_DEBUG");
+  if (raw == nullptr || Trim(raw).empty()) {
+    raw = std::getenv("SARDRY_WHIP_DEBUG");
   }
-  const uint8_t header = data[*offset];
-  if ((header & 0x80) != 0) {
-    return false;  // obu_forbidden_bit
+  if (raw == nullptr) {
+    return config;
   }
-  *obu_type = (header >> 3) & 0x0F;
-  const bool has_extension = (header & 0x04) != 0;
-  const bool has_size = (header & 0x02) != 0;
-  size_t header_size = 1 + (has_extension ? 1 : 0);
-  *offset += header_size;
-  if (*offset > size) {
-    return false;
+  const std::string val = Lowercase(Trim(raw));
+  if (val != "1" && val != "true" && val != "yes" && val != "verbose") {
+    return config;
   }
-  if (has_size) {
-    if (!ReadLeb128(data, size, offset, payload_size)) {
-      return false;
-    }
-  } else {
-    *payload_size = size - *offset;
-  }
-  if (*payload_size > size - *offset) {
-    return false;
-  }
-  *payload = data + *offset;
-  *offset += *payload_size;
-  return true;
+  config.enabled = true;
+  config.verbose = (val == "verbose");
+  return config;
 }
 
-bool ParseAv1SequenceHeader(const uint8_t* data,
-                            size_t size,
-                            int* width,
-                            int* height) {
-  BitReader reader(data, size);
-  uint32_t profile = 0;
-  bool still_picture = false;
-  bool reduced_still_picture_header = false;
-  if (!reader.ReadBits(3, &profile) || !reader.ReadBit(&still_picture) ||
-      !reader.ReadBit(&reduced_still_picture_header)) {
-    return false;
-  }
-
-  bool decoder_model_info_present = false;
-  int buffer_delay_length = 0;
-  bool initial_display_delay_present = false;
-  int operating_points = 1;
-  if (!reduced_still_picture_header) {
-    bool timing_info_present = false;
-    if (!reader.ReadBit(&timing_info_present)) {
-      return false;
-    }
-    if (timing_info_present) {
-      uint32_t value = 0;
-      if (!reader.ReadBits(32, &value) || !reader.ReadBits(32, &value)) {
-        return false;
-      }
-      bool equal_picture_interval = false;
-      if (!reader.ReadBit(&equal_picture_interval)) {
-        return false;
-      }
-      if (equal_picture_interval && !reader.ReadUvlc(&value)) {
-        return false;
-      }
-      bool decoder_model_info_present_flag = false;
-      if (!reader.ReadBit(&decoder_model_info_present_flag)) {
-        return false;
-      }
-      decoder_model_info_present = decoder_model_info_present_flag;
-      if (decoder_model_info_present) {
-        uint32_t length_minus_1 = 0;
-        uint32_t value32 = 0;
-        if (!reader.ReadBits(5, &length_minus_1)) {
-          return false;
-        }
-        buffer_delay_length = static_cast<int>(length_minus_1) + 1;
-        if (!reader.ReadBits(32, &value32)) {
-          return false;
-        }
-        if (!reader.ReadBits(5, &length_minus_1) ||
-            !reader.ReadBits(5, &length_minus_1)) {
-          return false;
-        }
-      }
-    }
-    if (!reader.ReadBit(&initial_display_delay_present)) {
-      return false;
-    }
-    uint32_t operating_points_minus_1 = 0;
-    if (!reader.ReadBits(5, &operating_points_minus_1)) {
-      return false;
-    }
-    operating_points = static_cast<int>(operating_points_minus_1) + 1;
-    for (int i = 0; i < operating_points; ++i) {
-      uint32_t value = 0;
-      if (!reader.ReadBits(12, &value) || !reader.ReadBits(5, &value)) {
-        return false;
-      }
-      if (value > 7) {
-        bool tier = false;
-        if (!reader.ReadBit(&tier)) {
-          return false;
-        }
-      }
-      if (decoder_model_info_present) {
-        bool decoder_model_present = false;
-        if (!reader.ReadBit(&decoder_model_present)) {
-          return false;
-        }
-        if (decoder_model_present) {
-          if (buffer_delay_length <= 0) {
-            return false;
-          }
-          uint32_t value32 = 0;
-          if (!reader.ReadBits(buffer_delay_length, &value32) ||
-              !reader.ReadBits(buffer_delay_length, &value32)) {
-            return false;
-          }
-          bool low_delay_mode = false;
-          if (!reader.ReadBit(&low_delay_mode)) {
-            return false;
-          }
-        }
-      }
-      if (initial_display_delay_present) {
-        bool initial_display_delay_present_for_this_op = false;
-        if (!reader.ReadBit(&initial_display_delay_present_for_this_op)) {
-          return false;
-        }
-        if (initial_display_delay_present_for_this_op) {
-          uint32_t delay = 0;
-          if (!reader.ReadBits(4, &delay)) {
-            return false;
-          }
-        }
-      }
-    }
-  }
-
-  uint32_t width_bits_minus_1 = 0;
-  uint32_t height_bits_minus_1 = 0;
-  uint32_t max_width_minus_1 = 0;
-  uint32_t max_height_minus_1 = 0;
-  if (!reader.ReadBits(4, &width_bits_minus_1) ||
-      !reader.ReadBits(4, &height_bits_minus_1) ||
-      !reader.ReadBits(static_cast<int>(width_bits_minus_1) + 1,
-                       &max_width_minus_1) ||
-      !reader.ReadBits(static_cast<int>(height_bits_minus_1) + 1,
-                       &max_height_minus_1)) {
-    return false;
-  }
-  *width = static_cast<int>(max_width_minus_1) + 1;
-  *height = static_cast<int>(max_height_minus_1) + 1;
-  return *width > 0 && *height > 0;
-}
-
-struct Av1FrameInfo {
-  bool key_frame = false;
-  int width = 0;
-  int height = 0;
-};
-
-// Reports whether the first frame header in the OBU stream starts a key frame,
-// and reads the sequence header resolution when the frame carries one.
-bool InspectAv1Frame(const uint8_t* data, size_t size, Av1FrameInfo* info) {
-  bool saw_frame_header = false;
-  size_t offset = 0;
-  while (offset < size) {
-    int obu_type = 0;
-    const uint8_t* payload = nullptr;
-    size_t payload_size = 0;
-    if (!ReadAv1Obu(data, size, &offset, &obu_type, &payload, &payload_size)) {
-      return false;
-    }
-    if (obu_type == 1) {  // OBU_SEQUENCE_HEADER
-      int width = 0;
-      int height = 0;
-      if (ParseAv1SequenceHeader(payload, payload_size, &width, &height)) {
-        info->width = width;
-        info->height = height;
-      }
-      continue;
-    }
-    if (saw_frame_header || (obu_type != 3 && obu_type != 6)) {
-      // OBU_FRAME_HEADER or OBU_FRAME starts a coded frame.
-      continue;
-    }
-    BitReader reader(payload, payload_size);
-    bool show_existing_frame = false;
-    uint32_t frame_type = 0xFF;
-    if (!reader.ReadBit(&show_existing_frame)) {
-      return false;
-    }
-    if (show_existing_frame) {
-      info->key_frame = false;
-      return true;
-    }
-    if (!reader.ReadBits(2, &frame_type)) {
-      return false;
-    }
-    // frame_type 0 is KEY_FRAME.
-    info->key_frame = frame_type == 0;
-    saw_frame_header = true;
-  }
-  return saw_frame_header;
-}
+constexpr size_t kMaxQueuedVideoFrames = 120;
 
 // Samples of one Opus frame at 48 kHz from the TOC configuration; 0 unknown.
 int OpusFrameSamples(uint8_t config) {
@@ -462,7 +207,9 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         audio_source_(std::move(audio_source)),
         event_channel_(std::move(event_channel)),
         task_runner_(task_runner),
-        key_frame_requester_(std::move(key_frame_requester)) {
+        key_frame_requester_(std::move(key_frame_requester)),
+        debug_config_(ReadRelayDebugConfig()),
+        last_debug_summary_(std::chrono::steady_clock::now()) {
     video_thread_ = std::thread([this]() { VideoLoop(); });
     if (audio_source_.get()) {
       audio_thread_ = std::thread([this]() { AudioLoop(); });
@@ -506,25 +253,128 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         ++stats_.dropped;
         return;
       }
+      ++debug_in_cb_;
     }
 
+    const uint8_t* frame_data = data;
+    size_t frame_size = size;
+    size_t fragments = 1;
+    uint16_t frame_obu_mask = 0;
+    std::vector<uint8_t> filtered_av1;
+
+    bool av1_overflow_needs_keyframe = false;
     if (codec == RTCEncodedVideoCodec::kAV1) {
-      Av1FrameInfo info;
-      if (InspectAv1Frame(data, size, &info)) {
-        // The AV1 depacketizer derives the key frame flag from the aggregation
-        // header only, so trust the bitstream when it says key frame.
-        is_key_frame = is_key_frame || info.key_frame;
-        if (info.width > 0 && info.height > 0) {
-          width = info.width;
-          height = info.height;
-        }
-      } else if (is_key_frame) {
-        // A key frame without a readable sequence header cannot be relayed:
-        // the passthrough encoder needs a resolution.
+      relay_policy::Av1TemporalUnit completed_tu;
+      bool completed = false;
+      bool overflow = false;
+      uint64_t overflow_count = 0;
+      {
         std::lock_guard<std::mutex> lock(mutex_);
-        ++stats_.dropped;
+        if (stopped_) {
+          return;
+        }
+        completed = av1_assembler_.Push(data, size, is_key_frame, width, height,
+                                        rtp_timestamp, &completed_tu,
+                                        &overflow);
+        if (overflow) {
+          ++stats_.dropped;
+          overflow_count = ++av1_tu_overflow_count_;
+          if (seen_key_frame_) {
+            av1_overflow_needs_keyframe = true;
+            if (!completed) {
+              dropping_frames_ = true;
+              logged_resolution_change_ = true;
+            }
+          }
+        }
+      }
+      if (overflow &&
+          (overflow_count == 1 || (overflow_count % 100 == 0) ||
+           debug_config_.enabled)) {
+        std::cerr << "[encoded relay " << relay_id_
+                  << "] AV1 temporal unit assembler overflow #"
+                  << overflow_count << " (rtp_ts=" << rtp_timestamp
+                  << " size=" << size << "); discarding and resetting"
+                  << std::endl;
+      }
+      if (!completed) {
+        if (av1_overflow_needs_keyframe) {
+          RequestKeyFrame();
+        }
+        MaybeLogDebugSummary(codec);
         return;
       }
+
+      relay_policy::Av1ObuFilterResult av1_result;
+      const bool ok = relay_policy::FilterAndInspectAv1TemporalUnit(
+          completed_tu.data.data(), completed_tu.data.size(), &filtered_av1,
+          &av1_result);
+      frame_obu_mask = av1_result.obu_types_mask;
+      if (!ok || !av1_result.parse_ok || !av1_result.has_frame_obu ||
+          filtered_av1.empty()) {
+        uint64_t dropped_non_frame = 0;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          ++stats_.dropped;
+          dropped_non_frame = ++debug_dropped_non_frame_;
+          debug_skipped_non_rtp_obus_ +=
+              static_cast<uint64_t>(av1_result.skipped_non_rtp_obus);
+          debug_obu_mask_ |= av1_result.obu_types_mask;
+          if (av1_overflow_needs_keyframe && !dropping_frames_) {
+            dropping_frames_ = true;
+            logged_resolution_change_ = true;
+          }
+        }
+        if (av1_overflow_needs_keyframe) {
+          RequestKeyFrame();
+        }
+        if (dropped_non_frame == 1 || (dropped_non_frame % 100 == 0) ||
+            debug_config_.enabled) {
+          std::cerr << "[encoded relay " << relay_id_
+                    << "] dropping AV1 unit without a valid frame OBU #"
+                    << dropped_non_frame
+                    << " (parse_ok=" << (av1_result.parse_ok ? 1 : 0)
+                    << " has_frame_obu=" << (av1_result.has_frame_obu ? 1 : 0)
+                    << " total_obus=" << av1_result.total_obus
+                    << " skipped_non_rtp=" << av1_result.skipped_non_rtp_obus
+                    << " filtered_size=" << filtered_av1.size()
+                    << " fragments=" << completed_tu.fragment_count
+                    << " rtp_ts=" << completed_tu.rtp_timestamp
+                    << " obu_mask=0x" << std::hex << av1_result.obu_types_mask
+                    << std::dec << ")" << std::endl;
+        }
+        MaybeLogDebugSummary(codec);
+        return;
+      }
+
+      // The AV1 depacketizer derives the key frame flag from the aggregation
+      // header only, so trust the bitstream when it says key frame.
+      is_key_frame = completed_tu.is_key_frame || av1_result.key_frame;
+      if (av1_result.width > 0 && av1_result.height > 0) {
+        width = av1_result.width;
+        height = av1_result.height;
+      } else {
+        width = completed_tu.width;
+        height = completed_tu.height;
+      }
+      rtp_timestamp = completed_tu.rtp_timestamp;
+      fragments = completed_tu.fragment_count;
+      frame_data = filtered_av1.data();
+      frame_size = filtered_av1.size();
+
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++debug_tu_out_;
+        if (fragments > 1) {
+          ++debug_multi_frag_tu_;
+        }
+        debug_skipped_non_rtp_obus_ +=
+            static_cast<uint64_t>(av1_result.skipped_non_rtp_obus);
+        debug_obu_mask_ |= av1_result.obu_types_mask;
+      }
+    } else {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++debug_tu_out_;
     }
 
     bool wait_for_stream_change = false;
@@ -569,22 +419,36 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
                      "next key frame"
                   << std::endl;
       }
+      MaybeLogDebugSummary(codec);
       return;
     }
 
     scoped_refptr<RTCVideoFrame> frame = RTCVideoFrame::CreateEncoded(
-        data, size, codec, width, height, is_key_frame,
+        frame_data, frame_size, codec, width, height, is_key_frame,
         RTCVideoFrame::kVideoRotation_0, rtp_timestamp);
     if (!frame.get()) {
-      if (!logged_create_failed_) {
-        logged_create_failed_ = true;
+      bool log_create_failed = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++stats_.dropped;
+        if (!logged_create_failed_) {
+          logged_create_failed_ = true;
+          log_create_failed = true;
+        }
+        if (av1_overflow_needs_keyframe && !dropping_frames_) {
+          dropping_frames_ = true;
+          logged_resolution_change_ = true;
+        }
+      }
+      if (av1_overflow_needs_keyframe) {
+        RequestKeyFrame();
+      }
+      if (log_create_failed) {
         std::cerr << "[encoded relay " << relay_id_
                   << "] no resolution for an incoming frame, dropping frames "
                      "until the next key frame"
                   << std::endl;
       }
-      std::lock_guard<std::mutex> lock(mutex_);
-      ++stats_.dropped;
       return;
     }
     frame->SetKeyFrameRequestCallback(
@@ -594,6 +458,12 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
     const int frame_height = frame->height();
     bool send_first_key_frame = false;
     bool send_resolution = false;
+    bool queue_overflow = false;
+    bool request_key_frame_after_overflow = false;
+    uint64_t queue_overflow_count = 0;
+    size_t dropped_queued = 0;
+    uint64_t frame_seq = 0;
+    uint32_t delta_ticks = 0;
     std::string codec_name;
 
     {
@@ -609,25 +479,92 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         seen_key_frame_ = true;
         send_first_key_frame = true;
       }
-      if (is_key_frame) {
-        ++stats_.key_frames;
-      }
-      ++stats_.frames;
 
-      codec_name =
-          codec == RTCEncodedVideoCodec::kAV1 ? "av1" : "h264";
-      stats_.codec = codec_name;
-
-      if (frame_width > 0 && frame_height > 0 &&
-          (frame_width != stats_.width || frame_height != stats_.height)) {
-        stats_.width = frame_width;
-        stats_.height = frame_height;
-        send_resolution = true;
+      if (video_frames_.size() >= kMaxQueuedVideoFrames) {
+        queue_overflow = true;
+        queue_overflow_count = ++queue_overflow_count_;
+        dropped_queued = video_frames_.size();
+        video_frames_.clear();
+        ++video_generation_;
+        stats_.dropped += static_cast<int64_t>(dropped_queued);
+        if (!is_key_frame) {
+          dropping_frames_ = true;
+          logged_resolution_change_ = true;
+          ++stats_.dropped;
+          request_key_frame_after_overflow = true;
+        }
       }
-      video_frames_.push_back(
-          PendingVideoFrame{frame, rtp_timestamp, video_generation_});
+
+      if (!request_key_frame_after_overflow) {
+        if (is_key_frame) {
+          ++stats_.key_frames;
+        }
+        ++stats_.frames;
+        frame_seq = static_cast<uint64_t>(stats_.frames);
+
+        if (has_debug_last_rtp_) {
+          delta_ticks = rtp_timestamp - debug_last_rtp_;
+        }
+        debug_last_rtp_ = rtp_timestamp;
+        has_debug_last_rtp_ = true;
+
+        codec_name = codec == RTCEncodedVideoCodec::kAV1 ? "av1" : "h264";
+        stats_.codec = codec_name;
+
+        if (frame_width > 0 && frame_height > 0 &&
+            (frame_width != stats_.width || frame_height != stats_.height)) {
+          stats_.width = frame_width;
+          stats_.height = frame_height;
+          send_resolution = true;
+        }
+        video_frames_.push_back(
+            PendingVideoFrame{frame, rtp_timestamp, video_generation_});
+        if (video_frames_.size() > debug_max_queue_) {
+          debug_max_queue_ = video_frames_.size();
+        }
+      }
+      if (av1_overflow_needs_keyframe && !dropping_frames_) {
+        dropping_frames_ = true;
+        logged_resolution_change_ = true;
+      }
     }
+
+    if (queue_overflow) {
+      if (queue_overflow_count == 1 || (queue_overflow_count % 100 == 0) ||
+          debug_config_.enabled) {
+        std::cerr << "[encoded relay " << relay_id_
+                  << "] video queue reached limit (" << kMaxQueuedVideoFrames
+                  << "); dropped " << dropped_queued
+                  << " queued frames and "
+                  << (request_key_frame_after_overflow
+                          ? "waiting for next key frame"
+                          : "resuming from incoming key frame")
+                  << " (overflow #" << queue_overflow_count << ")" << std::endl;
+      }
+      if (request_key_frame_after_overflow) {
+        video_cv_.notify_all();
+        RequestKeyFrame();
+        MaybeLogDebugSummary(codec);
+        return;
+      }
+    }
+
     video_cv_.notify_one();
+    if (av1_overflow_needs_keyframe) {
+      RequestKeyFrame();
+    }
+
+    if (debug_config_.enabled &&
+        (debug_config_.verbose || frame_seq <= 20)) {
+      std::cerr << "[encoded relay " << relay_id_ << " frame] #" << frame_seq
+                << " codec=" << codec_name << " rtp_ts=" << rtp_timestamp
+                << " delta_ticks=" << delta_ticks << " size=" << frame_size
+                << " key=" << (is_key_frame ? 1 : 0)
+                << " fragments=" << fragments << " obu_mask=0x" << std::hex
+                << frame_obu_mask << std::dec << " " << frame_width << "x"
+                << frame_height << std::endl;
+    }
+    MaybeLogDebugSummary(codec);
 
     if (send_first_key_frame) {
       EncodableMap event;
@@ -722,6 +659,7 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
       seen_key_frame_ = false;
       dropping_frames_ = false;
       logged_resolution_change_ = false;
+      av1_assembler_.Reset();
       ++video_generation_;
       video_frames_.clear();
     }
@@ -753,6 +691,7 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
       audio_source_ = nullptr;
       key_frame_requester_ = nullptr;
       video_frames_.clear();
+      av1_assembler_.Reset();
       ++video_generation_;
       audio_units_.clear();
     }
@@ -871,6 +810,7 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
           // The thread woke late; shift the anchor so queued frames do not
           // catch up in a burst.
           anchor_delivery += lateness;
+          debug_pacing_late_.fetch_add(1, std::memory_order_relaxed);
         }
       }
     }
@@ -914,6 +854,48 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
         return;
       }
     }
+  }
+
+  void MaybeLogDebugSummary(RTCEncodedVideoCodec codec) {
+    if (!debug_config_.enabled) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    uint64_t in_cb = 0;
+    uint64_t tu_out = 0;
+    uint64_t multi_frag_tu = 0;
+    uint64_t skipped_non_rtp_obus = 0;
+    uint64_t dropped_non_frame = 0;
+    size_t queue_size = 0;
+    size_t max_queue = 0;
+    uint16_t obu_mask = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (now - last_debug_summary_ < std::chrono::seconds(2)) {
+        return;
+      }
+      last_debug_summary_ = now;
+      in_cb = debug_in_cb_;
+      tu_out = debug_tu_out_;
+      multi_frag_tu = debug_multi_frag_tu_;
+      skipped_non_rtp_obus = debug_skipped_non_rtp_obus_;
+      dropped_non_frame = debug_dropped_non_frame_;
+      queue_size = video_frames_.size();
+      max_queue = debug_max_queue_;
+      obu_mask = debug_obu_mask_;
+    }
+    const uint64_t pacing_late =
+        debug_pacing_late_.load(std::memory_order_relaxed);
+    const char* codec_str =
+        codec == RTCEncodedVideoCodec::kAV1 ? "av1" : "h264";
+    std::cerr << "[encoded relay " << relay_id_ << " debug] codec=" << codec_str
+              << " in_cb=" << in_cb << " tu_out=" << tu_out
+              << " multi_frag_tu=" << multi_frag_tu
+              << " skipped_non_rtp_obus=" << skipped_non_rtp_obus
+              << " dropped_non_frame=" << dropped_non_frame
+              << " queue=" << queue_size << " max_queue=" << max_queue
+              << " pacing_late=" << pacing_late << " obu_mask=0x" << std::hex
+              << obu_mask << std::dec << std::endl;
   }
 
   void PostEvent(const char* name) {
@@ -971,6 +953,23 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
   // Reported once when CreateEncoded() first refuses a frame, so a stream that
   // cannot be relayed at all is visible without one line per frame.
   bool logged_create_failed_ = false;
+  relay_policy::Av1TemporalUnitAssembler av1_assembler_;
+  uint64_t av1_tu_overflow_count_ = 0;
+  uint64_t queue_overflow_count_ = 0;
+
+  const RelayDebugConfig debug_config_;
+  std::chrono::steady_clock::time_point last_debug_summary_;
+  uint64_t debug_in_cb_ = 0;
+  uint64_t debug_tu_out_ = 0;
+  uint64_t debug_multi_frag_tu_ = 0;
+  uint64_t debug_skipped_non_rtp_obus_ = 0;
+  uint64_t debug_dropped_non_frame_ = 0;
+  size_t debug_max_queue_ = 0;
+  uint16_t debug_obu_mask_ = 0;
+  uint32_t debug_last_rtp_ = 0;
+  bool has_debug_last_rtp_ = false;
+  std::atomic<uint64_t> debug_pacing_late_{0};
+
   RelayStats stats_;
 };
 
