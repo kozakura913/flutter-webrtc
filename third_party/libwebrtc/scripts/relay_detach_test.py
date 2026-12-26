@@ -97,7 +97,7 @@ def main() -> int:
     parser.add_argument("--bundle", default="",
                         help="local stage A bundle archive (skips the download)")
     parser.add_argument("--patches", default=str(LIBWEBRTC_DIR / "patches"),
-                        help="directory with patches 01-04 to test")
+                        help="directory with patches 01-05 to test")
     parser.add_argument("--test", choices=sorted(TESTS), default="",
                         help="run only this test (default: all that build)")
     parser.add_argument("--keep", action="store_true",

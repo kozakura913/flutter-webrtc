@@ -1,0 +1,119 @@
+diff --git a/src/rtc_desktop_media_list_impl.cc b/src/rtc_desktop_media_list_impl.cc
+index a777bcb..37b2136 100644
+--- a/src/rtc_desktop_media_list_impl.cc
++++ b/src/rtc_desktop_media_list_impl.cc
+@@ -163,7 +163,6 @@ bool RTCDesktopMediaListImpl::GetThumbnail(scoped_refptr<MediaSource> source,
+     if (capturer_->SelectSource(source_impl->source_id())) {
+       callback_->SetCallback([&](webrtc::DesktopCapturer::Result result,
+                                  std::unique_ptr<webrtc::DesktopFrame> frame) {
+-        auto old_thumbnail = source_impl->thumbnail();
+         source_impl->SaveCaptureResult(result, std::move(frame));
+         if (observer_ && notify) {
+           signaling_thread_->BlockingCall([&, source_impl]() {
+@@ -194,12 +193,17 @@ extern int filterException(int code, PEXCEPTION_POINTERS ex);
+ void MediaSourceImpl::SaveCaptureResult(
+     webrtc::DesktopCapturer::Result result,
+     std::unique_ptr<webrtc::DesktopFrame> frame) {
+-  if (result != webrtc::DesktopCapturer::Result::SUCCESS) {
++  if (result != webrtc::DesktopCapturer::Result::SUCCESS || !frame) {
+     return;
+   }
+ 
+   int width = frame->size().width();
+   int height = frame->size().height();
++  if (width <= 0 || height <= 0 || frame->data() == nullptr) {
++    return;
++  }
++  std::vector<unsigned char> encoded;
++  bool has_encoded = false;
+ #ifdef WEBRTC_WIN
+   webrtc::DesktopRect rect_ = webrtc::DesktopRect::MakeWH(width, height);
+ 
+@@ -211,21 +215,31 @@ void MediaSourceImpl::SaveCaptureResult(
+ #endif
+   {
+ 
+-    if (!i420_buffer_ || !i420_buffer_.get() ||
+-        i420_buffer_->width() * i420_buffer_->height() != width * height) {
++    if (!i420_buffer_ || i420_buffer_->width() != width ||
++        i420_buffer_->height() != height) {
+       i420_buffer_ = webrtc::I420Buffer::Create(width, height);
++      if (!i420_buffer_) {
++        return;
++      }
+     }
+ 
++#ifdef WEBRTC_WIN
+     libyuv::ConvertToI420(frame->data(), 0, i420_buffer_->MutableDataY(),
+                           i420_buffer_->StrideY(), i420_buffer_->MutableDataU(),
+                           i420_buffer_->StrideU(), i420_buffer_->MutableDataV(),
+                           i420_buffer_->StrideV(), 0, 0,
+-#ifdef WEBRTC_WIN
+                           rect_.width(), rect_.height(),
++                          width, height, libyuv::kRotate0, libyuv::FOURCC_ARGB);
+ #else
+-                          width, height,
++    if (frame->stride() < width * 4) {
++      return;
++    }
++    libyuv::ARGBToI420(frame->data(), frame->stride(),
++                       i420_buffer_->MutableDataY(), i420_buffer_->StrideY(),
++                       i420_buffer_->MutableDataU(), i420_buffer_->StrideU(),
++                       i420_buffer_->MutableDataV(), i420_buffer_->StrideV(),
++                       width, height);
+ #endif
+-                          width, height, libyuv::kRotate0, libyuv::FOURCC_ARGB);
+ 
+     webrtc::VideoFrame input_frame(i420_buffer_, 0, 0,
+                                    webrtc::kVideoRotation_0);
+@@ -242,14 +256,19 @@ void MediaSourceImpl::SaveCaptureResult(
+     }
+ 
+     // Create a thumbnail image from the captured frame.
+-    thumbnail_ = EncodeRGBToJpeg((const unsigned char*)rgb_buf.get(),
+-                                 input_frame.width(), input_frame.height(),
+-                                 kColorPlanes, 75);
++    encoded = EncodeRGBToJpeg((const unsigned char*)rgb_buf.get(),
++                              input_frame.width(), input_frame.height(),
++                              kColorPlanes, 75);
++    has_encoded = true;
+   }
+ #ifdef WEBRTC_WIN
+   __except (filterException(GetExceptionCode(), GetExceptionInformation())) {
+   }
+ #endif
++  if (has_encoded) {
++    webrtc::MutexLock lock(&thumbnail_mutex_);
++    thumbnail_ = std::move(encoded);
++  }
+ }
+ 
+ }  // namespace libwebrtc
+diff --git a/src/rtc_desktop_media_list_impl.h b/src/rtc_desktop_media_list_impl.h
+index 230a03e..f1b3ffc 100644
+--- a/src/rtc_desktop_media_list_impl.h
++++ b/src/rtc_desktop_media_list_impl.h
+@@ -22,6 +22,7 @@
+ #include "modules/desktop_capture/desktop_capture_options.h"
+ #include "modules/desktop_capture/desktop_capturer.h"
+ #include "modules/desktop_capture/desktop_frame.h"
++#include "rtc_base/synchronization/mutex.h"
+ #include "rtc_base/thread.h"
+ #include "rtc_desktop_capturer_impl.h"
+ #include "rtc_desktop_media_list.h"
+@@ -51,6 +52,7 @@ class MediaSourceImpl : public MediaSource {
+ 
+   // Returns the thumbnail of the source, jpeg format.
+   portable::vector<unsigned char> thumbnail() const override {
++    webrtc::MutexLock lock(&thumbnail_mutex_);
+     return thumbnail_;
+   }
+ 
+@@ -62,6 +64,7 @@ class MediaSourceImpl : public MediaSource {
+                          std::unique_ptr<webrtc::DesktopFrame> frame);
+ 
+  private:
++  mutable webrtc::Mutex thumbnail_mutex_;
+   std::vector<unsigned char> thumbnail_;
+   webrtc::scoped_refptr<webrtc::I420Buffer> i420_buffer_;
+   RTCDesktopMediaListImpl* mediaList_;

@@ -16,7 +16,7 @@ new file mode 100644
 index 0000000..6d81546
 --- /dev/null
 +++ b/src/passthrough_video_encoder.cc
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,547 @@
 +#include "passthrough_video_encoder.h"
 +
 +#include <algorithm>
@@ -24,6 +24,7 @@ index 0000000..6d81546
 +#include <utility>
 +
 +#include "api/video/encoded_image.h"
++#include "api/video/render_resolution.h"
 +#include "api/video_codecs/scalability_mode.h"
 +#include "common_video/generic_frame_descriptor/generic_frame_info.h"
 +#include "modules/video_coding/include/video_codec_interface.h"
@@ -102,11 +103,14 @@ index 0000000..6d81546
 +// AV1 needs a dependency descriptor for the receiver and for SFUs that forward
 +// by frame dependencies. The relay forwards a single spatial and temporal
 +// layer, so describe exactly that (WebRTC's L1T1 layout).
-+webrtc::FrameDependencyStructure L1T1Structure() {
++webrtc::FrameDependencyStructure L1T1Structure(int width, int height) {
 +  webrtc::FrameDependencyStructure structure;
 +  structure.num_decode_targets = 1;
 +  structure.num_chains = 1;
 +  structure.decode_target_protected_by_chain = {0};
++  if (width > 0 && height > 0) {
++    structure.resolutions = {webrtc::RenderResolution(width, height)};
++  }
 +
 +  webrtc::FrameDependencyTemplate key_frame;
 +  key_frame.decode_target_indications = {webrtc::DecodeTargetIndication::kSwitch};
@@ -385,7 +389,8 @@ index 0000000..6d81546
 +    if (is_key_frame) {
 +      // The structure has to ride on a key frame so that receivers can resolve
 +      // the template ids of the following frames.
-+      codec_info.template_structure = L1T1Structure();
++      codec_info.template_structure =
++          L1T1Structure(encoded.width(), encoded.height());
 +    }
 +    codec_info.scalability_mode = webrtc::ScalabilityMode::kL1T1;
 +  } else {

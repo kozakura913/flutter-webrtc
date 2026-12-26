@@ -8,7 +8,7 @@ library's layout and crashes at runtime; virtual functions hide that mismatch
 from the linker. The patched public headers may therefore only exchange POD
 types and ref-counted interfaces (RefCountInterface + scoped_refptr).
 
-The check scans the '+' lines that patches 01-04 add under include/.
+The check scans the '+' lines that patches 01-05 add under include/.
 
 Usage:
   scripts/check_patch_api.py

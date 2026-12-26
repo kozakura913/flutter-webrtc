@@ -4,7 +4,7 @@
 Unlike Linux stage A/B, Windows builds the wrapper and WebRTC together with
 Chromium's GN/Ninja toolchain, so there is only one stage. This script syncs
 the pinned webrtc-sdk/webrtc checkout with the pinned webrtc-build scripts,
-applies the fork's wrapper patches (01-04) to the pinned libwebrtc-wrapper
+applies the fork's wrapper patches (01-05) to the pinned libwebrtc-wrapper
 checkout, copies it into the WebRTC tree with the upstream Windows wrapper
 patches, builds ``libwebrtc`` and packages the upstream
 ``libwebrtc-win-x64-release.zip`` layout:
@@ -46,6 +46,7 @@ PATCHES = [
     "02-encoded-video-frame.patch",
     "03-passthrough-video-encoder.patch",
     "04-passthrough-audio-encoder.patch",
+    "05-desktop-thumbnail-thread-safety.patch",
 ]
 ASSET_NAME = "libwebrtc-win-x64-release.zip"
 STAGE_NAME = "libwebrtc-x64-release"

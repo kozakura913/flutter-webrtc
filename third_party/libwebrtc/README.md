@@ -39,11 +39,23 @@ at build time.
   freezing on every one keeps a self-sustaining stall cascade going. When the
   wait starts, the encoder asks the sender for a key frame once through the
   ref-counted sink that the frame carries (see patch 02's
-  `RTCKeyFrameRequestSink`).
+  `RTCKeyFrameRequestSink`). The dependency descriptor structure now also
+  carries the encoder's `resolutions`, the way `LibaomAv1Encoder` reports them,
+  so an SFU can resolve the layer size of the relayed stream.
 - `patches/04-passthrough-audio-encoder.patch`: adds the Opus passthrough
   encoder and factory wrapper. Relayed Opus packets travel through the local
   audio source as PCM carriers (see `include/rtc_passthrough_audio.h`), so they
   are never decoded and re-encoded.
+- `patches/05-desktop-thumbnail-thread-safety.patch`: makes
+  `MediaSourceImpl::thumbnail_` safe against concurrent access. The X11
+  thumbnail worker, the capturer's `worker_thread_` and the signaling thread
+  touched it without a lock while the screen-share picker requested
+  thumbnails, corrupting the heap (a use-after-free). `thumbnail_` now sits
+  behind a `webrtc::Mutex`, and `SaveCaptureResult()` rejects null frames,
+  non-positive sizes and short strides, recreates the I420 buffer per
+  dimension instead of by pixel count, and converts with `libyuv::ARGBToI420`
+  on non Windows builds, where the Windows-only `libyuv::ConvertToI420` path
+  read outside the frame.
 - `patches/core/add-webrtc-bundle-target.patch`: adds the `webrtc_bundle`
   complete static library used by stage A.
 - `scripts/stage_a.py`: builds the bundle (slow, run manually).
@@ -51,7 +63,7 @@ at build time.
   links against the sysroot libraries shipped in the bundle, so the result
   keeps stage A's glibc baseline instead of the build host's.
 - `scripts/stage_windows.py`: builds and packages the Windows x64 DLL with
-  GN/Ninja from the pinned webrtc-build scripts. It applies patches 01-04 to
+  GN/Ninja from the pinned webrtc-build scripts. It applies patches 01-05 to
   the libwebrtc-wrapper checkout, copies it into the WebRTC tree with the
   upstream Windows wrapper patches listed in `VERSIONS`, and uses the
   `windows.gn_args` entries there (including `use_rtti=true`, which the
