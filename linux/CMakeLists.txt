@@ -85,7 +85,7 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 
 # GCC 14+ (and notably GCC 16) tightened transitive header inclusion, so the
-# bundled libwebrtc headers (e.g. third_party/libwebrtc/include/rtc_types.h)
+# bundled libwebrtc headers (e.g. ${LIBWEBRTC_DIR}/include/rtc_types.h)
 # now fail to compile because they use fixed-width integer types such as
 # uint32_t without including <cstdint>. Force-include <cstdint> for every
 # translation unit of this target so those headers build under strict

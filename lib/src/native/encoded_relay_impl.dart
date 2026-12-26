@@ -19,8 +19,8 @@ import 'utils.dart';
 /// 'audio': true})`. Audio is returned only when the relay was created with an
 /// `audioReceiver`.
 ///
-/// Linux and Windows x64 for the PoC. The native side requires a patched
-/// libwebrtc build (see third_party/libwebrtc).
+/// Linux and Windows x64 for the PoC. The native side requires the patched
+/// libwebrtc build published by the libwebrtc-wrapper whip-relay-poc branch.
 class EncodedRelay {
   EncodedRelay._(this._id) {
     _eventSubscription = _eventChannelFor(_id)

@@ -14,10 +14,10 @@ namespace flutter_webrtc_plugin {
 // Forwards an already encoded H.264 or AV1 stream from an RTCRtpReceiver to a
 // local video source without decoding it, and optionally forwards an Opus
 // stream from an audio receiver to a local audio source. The receiver side
-// needs the encoded-frame observers added by
-// third_party/libwebrtc/patches/01-receiver-encoded-frames, the source side
-// needs RTCVideoFrame::CreateEncoded from patch 02, and the audio side needs
-// the carrier helpers from patch 04 (include/rtc_passthrough_audio.h).
+// needs the encoded-frame observers from the libwebrtc-wrapper
+// whip-relay-poc branch, the source side needs RTCVideoFrame::CreateEncoded,
+// and the audio side needs the carrier helpers in
+// include/rtc_passthrough_audio.h.
 //
 // The implementation is compiled only when FLUTTER_WEBRTC_ENCODED_RELAY is
 // defined. Without it the class still exists so FlutterWebRTC can dispatch

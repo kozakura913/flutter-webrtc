@@ -7,7 +7,7 @@
 #   download_url[_linux|_windows]
 #   sha256[_linux|_windows]
 #
-# The overrides apply to flutter desktop builds. The patched releases are
+# The overrides apply to flutter desktop builds. The fork's releases are
 # published for the Linux x64 and Windows x64 desktop targets only, so
 # flutter-elinux targets (FLUTTER_TARGET_PLATFORM=elinux-*) and every non-x64
 # desktop target always resolve through the common upstream keys.
@@ -91,11 +91,11 @@ function(libwebrtc_resolve_paths third_party_dir)
 
   set(_per_os_override TRUE)
   if(_os STREQUAL "linux")
-    # The patched _linux release is a Linux x64 desktop build: its
+    # The fork's _linux release is a Linux x64 desktop build: its
     # libwebrtc.so links the desktop device stack (X11, gbm) and only the
     # x64 archive is published. flutter-elinux passes
     # FLUTTER_TARGET_PLATFORM=elinux-<arch> and desktop non-x64 targets
-    # resolve the arm64 asset name; neither has a patched archive, so they
+    # resolve the arm64 asset name; neither has a fork archive, so they
     # keep the common upstream release. This matches the encoded relay being
     # disabled on those targets (see the FLUTTER_WEBRTC_ENCODED_RELAY option
     # in linux/CMakeLists.txt and elinux/CMakeLists.txt).
@@ -106,7 +106,7 @@ function(libwebrtc_resolve_paths third_party_dir)
       set(_per_os_override FALSE)
     endif()
   elseif(_os STREQUAL "win")
-    # The patched _windows release is a Windows x64 desktop build. Windows
+    # The fork's _windows release is a Windows x64 desktop build. Windows
     # arm64 resolves the upstream arm64 archive, so it keeps the common
     # upstream keys and compiles the encoded relay as a stub (see the
     # FLUTTER_WEBRTC_ENCODED_RELAY option in windows/CMakeLists.txt).
