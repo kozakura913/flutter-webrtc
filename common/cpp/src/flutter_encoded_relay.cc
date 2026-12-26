@@ -1,3 +1,7 @@
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "flutter_encoded_relay.h"
 
 #include "encoded_relay_policy.h"
@@ -616,7 +620,7 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
     }
 
     std::deque<std::vector<int16_t>> carriers;
-    const uint8_t sequence = audio_sequence_++;
+    const uint8_t sequence = static_cast<uint8_t>(audio_sequence_++);
     for (size_t unit_index = 0; unit_index < units; ++unit_index) {
       std::vector<int16_t> unit(passthrough_audio::kCarrierSamplesPer10Ms, 0);
       if (unit_index < chunks) {
@@ -731,10 +735,10 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
     constexpr auto kMaxPacingLateness = std::chrono::milliseconds(5);
 
     while (true) {
-      PendingVideoFrame pending;
+      PendingVideoFrame pending{};
       uint64_t next_cumulative_ticks = 0;
       bool rebase_after_delivery = false;
-      Clock::time_point target;
+      Clock::time_point target{};
       {
         std::unique_lock<std::mutex> lock(mutex_);
         while (true) {

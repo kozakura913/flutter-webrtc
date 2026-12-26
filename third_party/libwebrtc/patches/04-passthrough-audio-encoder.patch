@@ -16,7 +16,7 @@ new file mode 100644
 index 0000000..e94f1cc
 --- /dev/null
 +++ b/include/rtc_passthrough_audio.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,116 @@
 +#ifndef LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
 +#define LIB_WEBRTC_PASSTHROUGH_AUDIO_HXX
 +
@@ -82,13 +82,14 @@ index 0000000..e94f1cc
 +  header->index = bytes[6];
 +  header->total = bytes[7];
 +  header->length = static_cast<uint16_t>(bytes[8] | (bytes[9] << 8));
++  const size_t length = header->length;
 +  if (header->total == 0 || header->index >= header->total ||
-+      header->length == 0 || header->length > kMaxPayloadSize ||
-+      kHeaderSize + header->length > size) {
++      length == 0 || length > kMaxPayloadSize ||
++      kHeaderSize + length > size) {
 +    return false;
 +  }
 +  uint8_t checksum = 0;
-+  for (size_t i = 0; i < header->length; ++i) {
++  for (size_t i = 0; i < length; ++i) {
 +    checksum ^= bytes[kHeaderSize + i];
 +  }
 +  return checksum == bytes[10];

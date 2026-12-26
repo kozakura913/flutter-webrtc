@@ -16,10 +16,25 @@ set(PLUGIN_NAME "flutter_webrtc_plugin")
 add_definitions(-DLIB_WEBRTC_API_DLL)
 add_definitions(-DRTC_DESKTOP_DEVICE)
 
-# The encoded relay PoC targets Linux. Keep it off by default so Windows stays
-# on the unpatched upstream libwebrtc API.
+# The encoded relay needs the patched libwebrtc API (receiver encoded-frame
+# observer, encoded video frame, passthrough encoder). The patched libwebrtc
+# release is published for Windows x64, so the option defaults to ON there and
+# Windows arm64 compiles the relay as a stub. third_party/CMakeLists.txt is
+# included above and libwebrtc_resolve_paths() sets LIBWEBRTC_ARCH in this
+# directory scope (include() does not open a new scope).
+if(LIBWEBRTC_ARCH STREQUAL "x64")
+  set(_flutter_webrtc_relay_default ON)
+else()
+  set(_flutter_webrtc_relay_default OFF)
+endif()
 option(FLUTTER_WEBRTC_ENCODED_RELAY
-  "Enable the H.264 encoded relay (requires the patched libwebrtc)" OFF)
+  "Enable the encoded relay (requires the patched libwebrtc, Windows x64 only)"
+  ${_flutter_webrtc_relay_default})
+if(FLUTTER_WEBRTC_ENCODED_RELAY AND NOT LIBWEBRTC_ARCH STREQUAL "x64")
+  message(FATAL_ERROR
+    "flutter_webrtc: the encoded relay requires the patched libwebrtc, "
+    "which is only built for Windows x64")
+endif()
 
 add_library(${PLUGIN_NAME} SHARED
   "../common/cpp/src/flutter_common.cc"

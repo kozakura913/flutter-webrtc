@@ -4,8 +4,8 @@ import 'package:webrtc_interface/webrtc_interface.dart';
 
 import '../encoded_relay.dart';
 
-/// Web stub. The encoded relay is a Linux desktop feature and the native
-/// implementation depends on dart:io, so web builds only see this class.
+/// Web stub. The encoded relay is a desktop (Linux/Windows) feature and the
+/// native implementation depends on dart:io, so web builds only see this class.
 class EncodedRelay {
   static Future<bool> isSupported() async => false;
 

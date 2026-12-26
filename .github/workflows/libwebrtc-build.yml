@@ -168,7 +168,62 @@ jobs:
           # only change.
           tag="${{ steps.paths.outputs.artifact_tag }}"
           asset="$RUNNER_TEMP/libwebrtc-stage-b/out/libwebrtc-linux-x64-release.zip"
-          gh release view "$tag" >/dev/null 2>&1 || \
+          gh release view "$tag" >/dev/null 2>&1 || {
             gh release create "$tag" --title "$tag" \
-              --notes "libwebrtc artifacts for $tag"
+              --notes "libwebrtc artifacts for $tag" || \
+              gh release view "$tag" >/dev/null
+          }
           gh release upload "$tag" "$asset" --clobber
+
+  windows:
+    name: Build patched libwebrtc (Windows x64)
+    runs-on: windows-2022
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve artifact tag
+        id: paths
+        shell: pwsh
+        run: |
+          $artifact = python3 -c "import json; v=json.load(open('third_party/libwebrtc/VERSIONS')); print(v.get('artifact_tag') or v['release_tag'])"
+          "artifact_tag=$artifact" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Check the patched public API
+        shell: pwsh
+        run: python3 third_party/libwebrtc/scripts/check_patch_api.py
+
+      - name: Build patched libwebrtc
+        shell: pwsh
+        run: |
+          # The D:\ work drive is too small for a webrtc checkout; use C:\.
+          python3 third_party/libwebrtc/scripts/stage_windows.py --work-dir 'C:\wb' --no-history
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libwebrtc-win-x64-release
+          path: C:\wb\_package\libwebrtc-win-x64-release.zip
+          if-no-files-found: error
+
+      - name: Publish libwebrtc to release
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = "${{ steps.paths.outputs.artifact_tag }}"
+          $asset = 'C:\wb\_package\libwebrtc-win-x64-release.zip'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title $tag --notes "libwebrtc artifacts for $tag"
+            if ($LASTEXITCODE -ne 0) {
+              # Another job may have created the release at the same time.
+              gh release view $tag *> $null
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
+          gh release upload $tag $asset --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }

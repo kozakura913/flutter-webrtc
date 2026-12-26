@@ -7,10 +7,10 @@
 #   download_url[_linux|_windows]
 #   sha256[_linux|_windows]
 #
-# The overrides apply to flutter desktop builds. The patched _linux release
-# is published for the Linux x64 desktop target only, so flutter-elinux
-# targets (FLUTTER_TARGET_PLATFORM=elinux-*) and every non-x64 Linux target
-# always resolve through the common upstream keys.
+# The overrides apply to flutter desktop builds. The patched releases are
+# published for the Linux x64 and Windows x64 desktop targets only, so
+# flutter-elinux targets (FLUTTER_TARGET_PLATFORM=elinux-*) and every non-x64
+# desktop target always resolve through the common upstream keys.
 #
 # Keeping the version in the cache and extraction paths means changing the
 # manifest downloads a fresh archive instead of reusing an older one.
@@ -58,8 +58,8 @@ function(libwebrtc_resolve_paths third_party_dir)
       "libwebrtc: unsupported target OS '${CMAKE_SYSTEM_NAME}'")
   endif()
 
-  # Resolve the target architecture before picking the release: the Linux
-  # override rules below depend on it.
+  # Resolve the target architecture before picking the release: the Linux and
+  # Windows override rules below depend on it.
   if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     # Visual Studio exposes the selected arch through the generator platform.
     string(TOLOWER "${CMAKE_GENERATOR_PLATFORM}" _platform)
@@ -103,6 +103,14 @@ function(libwebrtc_resolve_paths third_party_dir)
        FLUTTER_TARGET_PLATFORM MATCHES "^elinux")
       set(_per_os_override FALSE)
     elseif(NOT _arch STREQUAL "x64")
+      set(_per_os_override FALSE)
+    endif()
+  elseif(_os STREQUAL "win")
+    # The patched _windows release is a Windows x64 desktop build. Windows
+    # arm64 resolves the upstream arm64 archive, so it keeps the common
+    # upstream keys and compiles the encoded relay as a stub (see the
+    # FLUTTER_WEBRTC_ENCODED_RELAY option in windows/CMakeLists.txt).
+    if(NOT _arch STREQUAL "x64")
       set(_per_os_override FALSE)
     endif()
   endif()

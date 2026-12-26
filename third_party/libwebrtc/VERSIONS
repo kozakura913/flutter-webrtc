@@ -38,6 +38,34 @@
     "enable_libaom=false",
     "rtc_use_h265=false"
   ],
+  "windows": {
+    "gn_args": [
+      "target_os=\"win\"",
+      "target_cpu=\"x64\"",
+      "is_debug=false",
+      "symbol_level=0",
+      "is_clang=true",
+      "use_custom_libcxx=false",
+      "use_rtti=true",
+      "rtc_include_tests=true",
+      "rtc_build_tools=false",
+      "rtc_build_examples=false",
+      "rtc_enable_protobuf=false",
+      "is_component_build=false",
+      "rtc_libvpx_build_vp9=true",
+      "enable_libaom=true",
+      "rtc_use_h264=true",
+      "rtc_use_h265=true",
+      "ffmpeg_branding=\"Chrome\"",
+      "enable_iterator_debugging=false",
+      "treat_warnings_as_errors=false"
+    ],
+    "wrapper_patches": [
+      "custom_audio_source_m150.patch",
+      "add_libwebrtc_build_target.patch",
+      "allow_176k4_192k_shared_mode_formats.patch"
+    ]
+  },
   "clang": {
     "revision": "",
     "package": ""
@@ -50,7 +78,7 @@
     "01-receiver-encoded-frames.patch": "1df091da6be0cf2e6bbd5f6c3795dcf2fad45c48fa33284bba9f23b7c2dce0c6",
     "02-encoded-video-frame.patch": "ad555e3c8591dda816feabe1732fd2d91c71124258b14ac9462a3f5403c9de94",
     "03-passthrough-video-encoder.patch": "3b8d4b1f28b896418b38a7168b0b51ece13407aef116887a883a0dd81234d280",
-    "04-passthrough-audio-encoder.patch": "fed63e4fa1cbcb6aa3d0b895e3ad697099cb257ff1a6ba5eefffbb8e91072af6",
+    "04-passthrough-audio-encoder.patch": "0626998c18e62aa30402b163c92bbf68e0b0cb3dfc5cd0ca383a0e2af9e11bee",
     "core/add-webrtc-bundle-target.patch": "fe0320aab993a542e6d4a43de2575c26f11e9cfed0298eeb514ebf6d419e9620"
   }
 }

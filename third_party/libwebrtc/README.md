@@ -1,8 +1,9 @@
 # Patched libwebrtc for the encoded relay PoC
 
-This directory holds the build recipe for the Linux libwebrtc used by the
-encoded relay. It does not vendor libwebrtc: `VERSIONS` pins the upstream repositories, and
-the two workflows apply the patches at build time.
+This directory holds the build recipe for the patched libwebrtc used by the
+encoded relay (Linux x64 and Windows x64). It does not vendor libwebrtc:
+`VERSIONS` pins the upstream repositories, and the workflows apply the patches
+at build time.
 
 - `VERSIONS`: pinned commits, GN arguments, and patch hashes.
 - `patches/01-receiver-encoded-frames.patch`: exposes encoded video frames
@@ -49,6 +50,14 @@ the two workflows apply the patches at build time.
 - `scripts/stage_b.py`: builds and packages `libwebrtc.so` from a bundle. It
   links against the sysroot libraries shipped in the bundle, so the result
   keeps stage A's glibc baseline instead of the build host's.
+- `scripts/stage_windows.py`: builds and packages the Windows x64 DLL with
+  GN/Ninja from the pinned webrtc-build scripts. It applies patches 01-04 to
+  the libwebrtc-wrapper checkout, copies it into the WebRTC tree with the
+  upstream Windows wrapper patches listed in `VERSIONS`, and uses the
+  `windows.gn_args` entries there (including `use_rtti=true`, which the
+  patches' `dynamic_cast` needs and Chromium disables by default). The result
+  has the upstream `libwebrtc-win-x64-release.zip` layout
+  (`lib/libwebrtc.dll`, `lib/libwebrtc.dll.lib`, `include/`, `LICENSE`).
 - `scripts/verify.py`: compares exported symbols with the reference build.
 - `scripts/relay_detach_test.py`: builds and runs the native tests in `tests/`
   against a bundle; each test file documents what it checks in its header.
@@ -56,13 +65,23 @@ the two workflows apply the patches at build time.
   where it fails.
 
 The Linux release tag in `third_party/libwebrtc_version.ini` must match
-`artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent).
-`libwebrtc-build.yml` uses the `release_tag` Release as the persistent store for
-the stage A bundle: it downloads the bundle when present, otherwise runs stage A
-and uploads the result. The actions cache is only a speed-up. `release_tag` is
-also the bundle cache key, so bump it when the WebRTC commit, the core GN patch,
-the GN args, or the bundle layout change. The same job uploads the final
-`libwebrtc-linux-x64-release.zip` to the `artifact_tag` Release so the plugin's
-CMake can download it, which lets a stage B only change (the wrapper patches)
-ship without rebuilding the bundle. `libwebrtc-bundle.yml` remains a manual
+`artifact_tag` in `VERSIONS` (it falls back to `release_tag` when absent), and
+so must the Windows override. `libwebrtc-build.yml` uses the `release_tag`
+Release as the persistent store for the stage A bundle: it downloads the
+bundle when present, otherwise runs stage A and uploads the result. The
+actions cache is only a speed-up. `release_tag` is also the bundle cache key,
+so bump it when the WebRTC commit, the core GN patch, the GN args, or the
+bundle layout change. The same workflow uploads the final
+`libwebrtc-linux-x64-release.zip` and, from the `windows` job on
+`windows-2022`, `libwebrtc-win-x64-release.zip` to the `artifact_tag` Release
+so the plugin's CMake can download them; this lets a wrapper-patch-only change
+ship without rebuilding the stage A bundle. The manifest's `_linux` and
+`_windows` releases are selected for the respective x64 desktop targets only;
+Linux arm64, flutter-elinux, and Windows arm64 keep the common upstream build
+with the relay compiled as a stub. `libwebrtc-bundle.yml` remains a manual
 rebuild/publish fallback.
+
+After the Windows job has uploaded a new archive, pin its SHA-256 in
+`third_party/libwebrtc_version.ini` as `sha256_windows` together with the
+artifact tag (the Windows build runs in CI, so the hash is recorded from that
+publish).
