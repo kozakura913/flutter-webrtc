@@ -78,10 +78,8 @@ inline int64_t RtpTicksToMicros(uint64_t ticks) {
 constexpr int kAv1ObuSequenceHeader = 1;
 constexpr int kAv1ObuTemporalDelimiter = 2;
 constexpr int kAv1ObuFrameHeader = 3;
-constexpr int kAv1ObuTileGroup = 4;
 constexpr int kAv1ObuMetadata = 5;
 constexpr int kAv1ObuFrame = 6;
-constexpr int kAv1ObuRedundantFrameHeader = 7;
 constexpr int kAv1ObuTileList = 8;
 constexpr int kAv1ObuPadding = 15;
 

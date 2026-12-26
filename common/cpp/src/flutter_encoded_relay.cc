@@ -12,7 +12,6 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
-#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -1022,10 +1021,6 @@ struct FlutterEncodedRelay::RelayState {
   std::shared_ptr<RelaySink> sink;
   std::vector<scoped_refptr<RTCVideoTrack>> tracks;
   std::vector<scoped_refptr<RTCAudioTrack>> audio_tracks;
-  // Whether the receiver also decodes the relayed frames for preview. Only
-  // the platform thread reads and writes it; the effective switch lives
-  // inside the receiver's frame transformer.
-  bool preview_enabled = false;
 };
 
 #else
@@ -1188,7 +1183,6 @@ void FlutterEncodedRelay::CreateEncodedRelay(
   if (preview_it != params.end() && TypeIs<bool>(preview_it->second)) {
     preview_enabled = GetValue<bool>(preview_it->second);
   }
-  state->preview_enabled = preview_enabled;
   // Set the flag before the observer exists so that creating the receiver's
   // frame transformer picks it up.
   if (preview_enabled) {
@@ -1303,7 +1297,6 @@ void FlutterEncodedRelay::SetPreviewEnabledMethod(
     auto it = relays_.find(relay_id);
     if (it != relays_.end()) {
       receiver = it->second->receiver;
-      it->second->preview_enabled = enabled;
     }
   }
   if (!receiver.get()) {
