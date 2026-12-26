@@ -768,7 +768,10 @@ class RelaySink : public std::enable_shared_from_this<RelaySink> {
             if (delta_ticks == 0) {
               rebase_after_delivery = true;
             } else {
-              next_cumulative_ticks = cumulative_ticks + delta_ticks;
+              const uint32_t paced_ticks =
+                  relay_policy::PacedFrameIntervalTicks(delta_ticks,
+                                                        video_frames_.size());
+              next_cumulative_ticks = cumulative_ticks + paced_ticks;
               target = anchor_delivery +
                        std::chrono::microseconds(
                            relay_policy::RtpTicksToMicros(

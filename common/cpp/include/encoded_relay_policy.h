@@ -67,6 +67,32 @@ inline uint32_t FrameIntervalTicks(uint32_t previous_rtp_timestamp,
   return delta;
 }
 
+// Scales a frame interval down smoothly when frames have queued up behind
+// the video pacer so temporary bursts drain without jumping straight to
+// back-to-back delivery. The result is clamped to at least 90 ticks (1 ms
+// in 90 kHz units) so frames never collapse into the same millisecond.
+inline uint32_t PacedFrameIntervalTicks(uint32_t interval_ticks,
+                                        size_t queued_frames) {
+  if (interval_ticks == 0) {
+    return 0;
+  }
+  if (queued_frames <= 2) {
+    return interval_ticks;
+  }
+  uint32_t scaled = interval_ticks;
+  if (queued_frames <= 6) {
+    scaled = static_cast<uint32_t>(
+        (static_cast<uint64_t>(interval_ticks) * 85u) / 100u);
+  } else if (queued_frames <= 15) {
+    scaled = static_cast<uint32_t>(
+        (static_cast<uint64_t>(interval_ticks) * 70u) / 100u);
+  } else {
+    scaled = static_cast<uint32_t>(
+        (static_cast<uint64_t>(interval_ticks) * 50u) / 100u);
+  }
+  return scaled < 90u ? 90u : scaled;
+}
+
 // Converts a cumulative number of 90 kHz RTP ticks to microseconds, rounded to
 // the nearest microsecond. Pacing from a cumulative tick total avoids the drift
 // of rounding every frame interval separately.

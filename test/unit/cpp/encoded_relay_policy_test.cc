@@ -110,6 +110,43 @@ TEST(RtpPacing, sustainedSixtyFpsMatchesInputTimeline) {
   EXPECT_EQ(RtpTicksToMicros(total_ticks), 10000000);
 }
 
+TEST(PacedFrameIntervalTicks, zeroIntervalReturnsZero) {
+  EXPECT_EQ(PacedFrameIntervalTicks(0, 0), 0u);
+  EXPECT_EQ(PacedFrameIntervalTicks(0, 2), 0u);
+  EXPECT_EQ(PacedFrameIntervalTicks(0, 5), 0u);
+  EXPECT_EQ(PacedFrameIntervalTicks(0, 20), 0u);
+}
+
+TEST(PacedFrameIntervalTicks, shallowQueueLeavesIntervalUnchanged) {
+  EXPECT_EQ(PacedFrameIntervalTicks(1500, 0), 1500u);
+  EXPECT_EQ(PacedFrameIntervalTicks(1500, 1), 1500u);
+  EXPECT_EQ(PacedFrameIntervalTicks(1500, 2), 1500u);
+  EXPECT_EQ(PacedFrameIntervalTicks(90, 2), 90u);
+}
+
+TEST(PacedFrameIntervalTicks, scalesDownByQueueDepthTier) {
+  // Tier 3..6: 85%.
+  EXPECT_EQ(PacedFrameIntervalTicks(1500, 3), 1275u);
+  EXPECT_EQ(PacedFrameIntervalTicks(3000, 6), 2550u);
+
+  // Tier 7..15: 70%.
+  EXPECT_EQ(PacedFrameIntervalTicks(1500, 7), 1050u);
+  EXPECT_EQ(PacedFrameIntervalTicks(3000, 15), 2100u);
+
+  // Tier >15: 50%.
+  EXPECT_EQ(PacedFrameIntervalTicks(1500, 16), 750u);
+  EXPECT_EQ(PacedFrameIntervalTicks(3000, 30), 1500u);
+}
+
+TEST(PacedFrameIntervalTicks, clampsScaledIntervalToOneMillisecond) {
+  EXPECT_EQ(PacedFrameIntervalTicks(90, 3), 90u);
+  EXPECT_EQ(PacedFrameIntervalTicks(90, 10), 90u);
+  EXPECT_EQ(PacedFrameIntervalTicks(90, 20), 90u);
+  EXPECT_EQ(PacedFrameIntervalTicks(100, 3), 90u);
+  EXPECT_EQ(PacedFrameIntervalTicks(120, 10), 90u);
+  EXPECT_EQ(PacedFrameIntervalTicks(150, 20), 90u);
+}
+
 // Helper to build a single AV1 OBU with obu_has_size_field = 1.
 std::vector<uint8_t> MakeAv1Obu(int obu_type,
                                 const std::vector<uint8_t>& payload,
