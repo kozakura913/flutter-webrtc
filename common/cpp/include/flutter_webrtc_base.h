@@ -124,7 +124,8 @@ class FlutterWebRTCBase {
                         RTCConfiguration* configuration);
 
   scoped_refptr<RTCMediaConstraints> ParseMediaConstraints(
-      const EncodableMap& constraints);
+      const EncodableMap& constraints,
+      RTCConfiguration* configuration = nullptr);
 
   bool ParseRTCConfiguration(const EncodableMap& map,
                              RTCConfiguration& configuration);
@@ -166,7 +167,8 @@ class FlutterWebRTCBase {
  private:
   void ParseConstraints(const EncodableMap& src,
                         scoped_refptr<RTCMediaConstraints> mediaConstraints,
-                        ParseConstraintType type = kMandatory);
+                        ParseConstraintType type = kMandatory,
+                        RTCConfiguration* configuration = nullptr);
 
   bool CreateIceServers(const EncodableList& iceServersArray,
                         IceServer* ice_servers);
@@ -189,7 +191,6 @@ class FlutterWebRTCBase {
   scoped_refptr<RTCVideoDevice> video_device_;
   scoped_refptr<RTCDesktopDevice> desktop_device_;
   scoped_refptr<RTCAudioProcessing> audio_processing_;
-  RTCConfiguration configuration_;
 
   std::map<std::string, scoped_refptr<libwebrtc::KeyProvider>> key_providers_;
   std::map<std::string, scoped_refptr<RTCPeerConnection>> peerconnections_;

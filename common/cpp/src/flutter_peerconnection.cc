@@ -367,15 +367,16 @@ void FlutterPeerConnection::CreateRTCPeerConnection(
     std::unique_ptr<MethodResultProxy> result) {
   // std::cout << " configuration = " << configurationMap.StringValue() <<
   // std::endl;
-  base_->ParseRTCConfiguration(configurationMap, base_->configuration_);
+  RTCConfiguration configuration;
+  base_->ParseRTCConfiguration(configurationMap, configuration);
   // std::cout << " constraints = " << constraintsMap.StringValue() <<
   // std::endl;
   scoped_refptr<RTCMediaConstraints> constraints =
-      base_->ParseMediaConstraints(constraintsMap);
+      base_->ParseMediaConstraints(constraintsMap, &configuration);
 
   std::string uuid = base_->GenerateUUID();
   scoped_refptr<RTCPeerConnection> pc =
-      base_->factory_->Create(base_->configuration_, constraints);
+      base_->factory_->Create(configuration, constraints);
   base_->peerconnections_[uuid] = pc;
 
   std::string event_channel = "FlutterWebRTC/peerConnectionEvent" + uuid;
